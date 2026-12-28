@@ -18,7 +18,7 @@ def pack_to_markdown(pack):
 
 st.set_page_config(page_title="Affiliate Content Studio | Free Beta", page_icon="🛍️", layout="wide")
 st.title("🛍️ Affiliate Content Studio")
-st.caption("FREE BETA v0.1.4 · Turn verified product details into editable affiliate video content.")
+st.caption("FREE BETA v0.1.5 · Turn verified product details into editable affiliate video content.")
 st.info("Beta version: content is generated using built-in templates. Your entries are used to generate this session's content and are not saved to a personal account.")
 
 
@@ -39,7 +39,7 @@ with st.expander("How to use Affiliate Content Studio", expanded=False):
     st.markdown("""
     1. Enter the product name and category.
     2. Add only verified product features, one per line.
-    3. Choose your target buyer, language, content style, angle, and voice.
+    3. Choose your target buyer, language, content style, angle, and writing tone.
     4. Select **Generate content pack**.
     5. Review and edit every hook, script, shot suggestion, caption, and CTA.
     6. Download your content pack as JSON or Markdown.
@@ -59,7 +59,7 @@ with st.form("product_brief"):
         language = st.selectbox("Language", ["Taglish", "Filipino", "English"], key="language")
         content_style = st.selectbox("Content style", ["Honest Product Review", "Problem-Solution", "Product Showcase", "Feature Breakdown", "Budget Finds / Budol Finds"], key="content_style")
         angle = st.selectbox("Content angle", ["Honest product overview", "Product demonstration", "Problem → solution", "Comparison", "Gift idea"], key="angle")
-        tone = st.selectbox("Voice", ["Friendly and natural", "Practical and informative", "Playful but honest", "Calm and straightforward"], key="tone")
+        tone = st.selectbox("Writing tone", ["Friendly and natural", "Practical and informative", "Playful but honest", "Calm and straightforward"], key="tone", help="Controls how the wording sounds: friendly, informative, playful, or calm. It does not create audio or voiceovers.")
         creator_notes = st.text_area("Creator notes (optional)", placeholder="Your own experience, limitations, things to avoid...", height=95, key="creator_notes")
     submitted = st.form_submit_button("Generate content pack", type="primary", use_container_width=True)
 
