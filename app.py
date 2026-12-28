@@ -18,7 +18,7 @@ def pack_to_markdown(pack):
 
 st.set_page_config(page_title="Affiliate Content Studio | Free Beta", page_icon="🛍️", layout="wide")
 st.title("🛍️ Affiliate Content Studio")
-st.caption("FREE BETA · Turn verified product details into editable affiliate video content.")
+st.caption("FREE BETA v0.1.4 · Turn verified product details into editable affiliate video content.")
 st.info("Beta version: content is generated using built-in templates. Your entries are used to generate this session's content and are not saved to a personal account.")
 
 
@@ -26,7 +26,7 @@ def reset_app():
     fixed_keys = [
         "product_name", "category", "features", "price", "audience", "language",
         "content_style", "angle", "tone", "creator_notes", "last_pack", "last_source",
-        "last_brief", "shots", "hashtags"
+        "last_brief", "shots", "hashtags", "generation_id"
     ]
     dynamic_keys = [key for key in list(st.session_state.keys()) if key.startswith(("hook_", "script_", "caption_", "cta_"))]
     for key in fixed_keys + dynamic_keys:
@@ -46,86 +46,3 @@ with st.expander("How to use Affiliate Content Studio", expanded=False):
 
     **Important:** This tool does not verify product listings or create personal-use reviews. Confirm all product details, prices, seller claims, and platform rules before publishing.
     """)
-
-with st.form("product_brief"):
-    c1, c2 = st.columns(2)
-    with c1:
-        product_name = st.text_input("Product name *", placeholder="e.g. Wireless earbuds", key="product_name")
-        category = st.text_input("Category", placeholder="e.g. Tech accessories", key="category")
-        features = st.text_area("Verified product features *", placeholder="One factual feature per line\nBluetooth connection\nCharging case included\nCompact design", height=140, key="features")
-        price = st.text_input("Price / promo (optional; enter verified details only)", placeholder="e.g. ₱499 as of today", key="price")
-    with c2:
-        audience = st.text_input("Target buyer", placeholder="e.g. Commuters who listen to music", key="audience")
-        language = st.selectbox("Language", ["Taglish", "Filipino", "English"], key="language")
-        content_style = st.selectbox("Content style", ["Honest Product Review", "Problem-Solution", "Product Showcase", "Feature Breakdown", "Budget Finds / Budol Finds"], key="content_style")
-        angle = st.selectbox("Content angle", ["Honest product overview", "Product demonstration", "Problem → solution", "Comparison", "Gift idea"], key="angle")
-        tone = st.selectbox("Voice", ["Friendly and natural", "Practical and informative", "Playful but honest", "Calm and straightforward"], key="tone")
-        creator_notes = st.text_area("Creator notes (optional)", placeholder="Your own experience, limitations, things to avoid...", height=95, key="creator_notes")
-    submitted = st.form_submit_button("Generate content pack", type="primary", use_container_width=True)
-
-if submitted:
-    if not product_name.strip() or not features.strip():
-        st.error("Please provide a product name and at least one verified feature.")
-    else:
-        brief = {
-            "product_name": product_name.strip(),
-            "category": category.strip(),
-            "features": [x.strip() for x in features.splitlines() if x.strip()],
-            "price": price.strip(),
-            "audience": audience.strip(),
-            "language": language,
-            "content_style": content_style,
-            "angle": angle,
-            "tone": tone,
-            "creator_notes": creator_notes.strip(),
-        }
-        with st.spinner("Preparing your content pack..."):
-            try:
-                pack, source = generate_content_pack(brief, use_ollama=False)
-                st.session_state["last_pack"] = pack
-                st.session_state["last_source"] = source
-                st.session_state["last_brief"] = brief
-            except Exception as exc:
-                st.error(f"Generation failed: {exc}")
-
-if "last_pack" in st.session_state:
-    pack = st.session_state["last_pack"]
-    st.success("Content pack ready — Free beta templates")
-    st.warning("Review and edit every item. Do not present generated text as personal experience unless it reflects your real experience. Verify product claims, prices, availability, and platform rules.")
-    tabs = st.tabs(["Hooks", "Scripts", "Shot list", "Captions & CTAs", "Export"])
-    with tabs[0]:
-        for i, item in enumerate(pack.get("hooks", [])):
-            st.text_area(f"Hook {i+1}", value=item, key=f"hook_{i}")
-    with tabs[1]:
-        for i, item in enumerate(pack.get("scripts", [])):
-            st.markdown(f"**Script {i+1}**")
-            st.text_area("Opening / body / closing", value=item, height=180, key=f"script_{i}")
-    with tabs[2]:
-        st.text_area("Suggested shots", value="\n".join(pack.get("shot_list", [])), height=220, key="shots")
-    with tabs[3]:
-        for i, item in enumerate(pack.get("captions", [])):
-            st.text_area(f"Caption {i+1}", value=item, key=f"caption_{i}")
-        for i, item in enumerate(pack.get("calls_to_action", [])):
-            st.text_area(f"CTA {i+1}", value=item, key=f"cta_{i}")
-        st.text_input("Optional hashtag ideas", value=" ".join(pack.get("hashtags", [])), key="hashtags")
-    with tabs[4]:
-        edited_pack = dict(pack)
-        edited_pack["hooks"] = [st.session_state.get(f"hook_{i}", value) for i, value in enumerate(pack.get("hooks", []))]
-        edited_pack["scripts"] = [st.session_state.get(f"script_{i}", value) for i, value in enumerate(pack.get("scripts", []))]
-        edited_pack["shot_list"] = [x for x in st.session_state.get("shots", "\n".join(pack.get("shot_list", []))).splitlines() if x.strip()]
-        edited_pack["captions"] = [st.session_state.get(f"caption_{i}", value) for i, value in enumerate(pack.get("captions", []))]
-        edited_pack["calls_to_action"] = [st.session_state.get(f"cta_{i}", value) for i, value in enumerate(pack.get("calls_to_action", []))]
-        edited_pack["hashtags"] = st.session_state.get("hashtags", " ".join(pack.get("hashtags", []))).split()
-        export_pack = {
-            "brief": st.session_state.get("last_brief", {}),
-            "content_pack": edited_pack,
-            "generation_mode": st.session_state.get("last_source", ""),
-            "review_reminder": "Verify all claims, prices, availability, and platform rules before publishing."
-        }
-        payload = json.dumps(export_pack, ensure_ascii=False, indent=2)
-        st.download_button("Download JSON", payload, file_name="affiliate-content-pack.json", mime="application/json")
-        st.download_button("Download Markdown", pack_to_markdown(edited_pack), file_name="affiliate-content-pack.md", mime="text/markdown")
-        st.code(payload, language="json")
-
-st.markdown("---")
-st.caption("Affiliate Content Studio · Free Beta · AI Product Lab")
