@@ -48,7 +48,7 @@ st.markdown(
 )
 
 st.title("🛍️ Affiliate Content Studio")
-st.caption("FREE BETA v0.1.7 · Turn verified product details into editable affiliate video content.")
+st.caption("FREE BETA v0.1.8 · Turn verified product details into editable affiliate video content.")
 st.info(
     "Beta version: content is generated using built-in templates. Your entries are used to generate "
     "this session's content and are not saved to a personal account."
@@ -264,7 +264,8 @@ if "last_pack" in st.session_state:
             file_name="affiliate-content-pack.json", mime="application/json",
         )
         st.download_button(
-            "Download Markdown", pack_to_markdown(edited_pack),
+            "Download Markdown",
+            pack_to_markdown(edited_pack, creator_notes=str(brief_for_export.get("creator_notes", ""))),
             file_name="affiliate-content-pack.md", mime="text/markdown",
         )
         st.code(payload, language="json")

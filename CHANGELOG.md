@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.8 — Live-build verification and Creator Notes filter hotfix
+
+- Added the visible `FREE BETA v0.1.8` fingerprint to distinguish the fixed deployment from the previous build.
+- Added `sanitize_creator_pack()` to remove sentences/clauses matching prohibited Creator Notes phrases across hooks, scripts, shot list, captions, CTAs, and hashtags.
+- Re-applies Creator Notes filtering to JSON and Markdown exports, including user-edited content; raw Creator Notes remain excluded from the exported brief.
+- Rejects a supplied verified feature that directly conflicts with a Creator Notes restriction instead of silently generating around a prohibited/unverified claim.
+- Made the supplied Price / promo text more natural while preserving the exact amount/string in Script 3 and Caption 2; blank price remains omitted.
+- Kept complete feature coverage in all three script BODY sections with mid-sentence casing normalization.
+- Kept practical B-roll/close-up directions and supplied-feature overlays; does not invent hardware or functionality.
+- Added regression coverage for export sanitization and a Streamlit `AppTest` reset check.
+- Added `.streamlit/config.toml` to the repository layout and deployment package.
+
 ## v0.1.7 — Feature coverage, price handling, Creator notes, and UI polish
 
 - Replaced `I-frame` wording with clear B-roll, close-up, product-detail, packaging-callout, and spec-overlay instructions.

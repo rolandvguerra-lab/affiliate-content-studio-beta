@@ -583,6 +583,92 @@ def _unique_hooks(brief: Dict[str, Any], features: List[str]) -> List[str]:
     return _dedupe_items(generated)
 
 
+def _script_opening(language: str, style: str, angle: str, tone: str, name: str, variant: int) -> str:
+    """Create standalone spoken openings that do not copy the hook list."""
+    banks = {
+        "Taglish": {
+            "Friendly and natural": [
+                f"Tara, quick tour tayo sa product details ng {name}.",
+                f"Unahin natin ang mga confirmed features ng {name}.",
+                f"Para mas madaling mag-compare, silipin natin ang details ng {name}.",
+            ],
+            "Practical and informative": [
+                f"Narito ang product details ng {name} na puwede mong i-check.",
+                f"Ihiwalay natin ang bawat listed feature ng {name}.",
+                f"Gamitin natin ang supplied details ng {name} bilang checklist.",
+            ],
+            "Playful but honest": [
+                f"Wait lang—facts muna tayo tungkol sa {name}.",
+                f"No hype muna; silipin natin ang details ng {name}.",
+                f"Bago ma-budol, kilalanin muna natin ang listed features ng {name}.",
+            ],
+            "Calm and straightforward": [
+                f"Simple product overview ito ng {name}.",
+                f"Diretso tayo sa mga detalye ng {name}.",
+                f"Narito ang maikling breakdown ng {name}.",
+            ],
+        },
+        "Filipino": {
+            "Friendly and natural": [
+                f"Tara, tingnan natin nang mas malapitan ang mga detalye ng {name}.",
+                f"Unahin natin ang mga kumpirmadong tampok ng {name}.",
+                f"Para mas madaling maikumpara, suriin natin ang detalye ng {name}.",
+            ],
+            "Practical and informative": [
+                f"Narito ang mga detalye ng {name} na maaari mong suriin.",
+                f"Isa-isahin natin ang mga nakalistang tampok ng {name}.",
+                f"Gamitin natin ang impormasyong ibinigay tungkol sa {name} bilang checklist.",
+            ],
+            "Playful but honest": [
+                f"Sandali—datos muna tayo tungkol sa {name}.",
+                f"Walang dagdag na hype; tingnan natin ang detalye ng {name}.",
+                f"Bago bumili, kilalanin muna natin ang mga nakalistang tampok ng {name}.",
+            ],
+            "Calm and straightforward": [
+                f"Ito ang simpleng pagpapakilala sa {name}.",
+                f"Direkta tayo sa mga detalye ng {name}.",
+                f"Narito ang maikling paglalahad tungkol sa {name}.",
+            ],
+        },
+        "English": {
+            "Friendly and natural": [
+                f"Let's take a quick tour of the product details for {name}.",
+                f"Let's start with the confirmed features of {name}.",
+                f"For an easier comparison, let's look through the details of {name}.",
+            ],
+            "Practical and informative": [
+                f"Here are the product details for {name} to review.",
+                f"Let's go through the listed features of {name} one by one.",
+                f"Use the supplied details for {name} as a comparison checklist.",
+            ],
+            "Playful but honest": [
+                f"Hold on—facts first for {name}.",
+                f"No extra hype; let's look at the details for {name}.",
+                f"Before checkout, let's review the listed features of {name}.",
+            ],
+            "Calm and straightforward": [
+                f"Here is a simple overview of {name}.",
+                f"Let's go straight to the details of {name}.",
+                f"Here is a brief breakdown of {name}.",
+            ],
+        },
+    }
+    language_bank = banks.get(language, banks["Taglish"])
+    tone_bank = language_bank.get(tone, language_bank["Friendly and natural"])
+    opening = tone_bank[variant % len(tone_bank)]
+    if angle == "Comparison" and variant == 1:
+        return _lang(language,
+            f"Para fair ang comparison, tingnan natin ang listed details ng {name}.",
+            f"Para patas ang paghahambing, suriin natin ang mga detalye ng {name}.",
+            f"For a fair comparison, let's review the listed details of {name}.")
+    if angle == "Product demonstration" and variant == 2:
+        return _lang(language,
+            f"Focus tayo sa actual product at sa details na puwedeng makita sa {name}.",
+            f"Pagtuunan natin ng pansin ang aktuwal na produkto at mga detalyeng nakikita rito.",
+            f"Let's focus on the actual product and the details visible for {name}.")
+    return opening
+
+
 def _style_body(language: str, style: str, name: str, audience: str, features: List[str], tone: str) -> str:
     feature_summary = _feature_join(features, language, 0)
     tone_line = _tone_line(language, tone, name, 0)
@@ -768,14 +854,15 @@ def _closing(language: str, angle: str, tone: str, name: str, variant: int = 0) 
 
 
 def _price_line(price: str, language: str) -> str:
+    """Use the supplied price/promo verbatim; never infer or reformat the amount."""
     value = str(price).strip()
     if not value:
         return ""
     return _lang(
         language,
-        f"Price/promo na nilagay mo: {value}.",
-        f"Presyo o promo na inilagay mo: {value}.",
-        f"Price/promo details you entered: {value}.",
+        f"Price check: {value} — i-confirm pa rin sa listing bago mag-checkout.",
+        f"Presyo o promo na inilagay: {value}. Tiyaking updated pa rin sa listing bago bumili.",
+        f"The supplied price/promo is {value}; confirm it is still current in the listing.",
     )
 
 
@@ -847,9 +934,9 @@ def _build_shot_list(language: str, style: str, angle: str, hooks: List[str], fe
         end = start + 3
         normalized = _mid_sentence_feature(feature)
         shots.append(_lang(language,
-            f"{start}–{end} sec — B-roll close-up ng component/detail na kaugnay sa '{normalized}'; on-screen spec overlay: '{normalized}'.",
-            f"{start}–{end} sec — Malapitan na B-roll ng bahaging kaugnay sa '{normalized}'; ilagay ang spec overlay: '{normalized}'.",
-            f"{start}–{end} sec — B-roll close-up of the component/detail related to '{normalized}'; on-screen spec overlay: '{normalized}'."))
+            f"{start}–{end} sec — Product B-roll/close-up habang ipinapakita ang supplied feature label na '{normalized}'; on-screen spec overlay: '{normalized}'.",
+            f"{start}–{end} sec — Product B-roll o malapitan na kuha; ilagay ang supplied feature label na '{normalized}' sa screen.",
+            f"{start}–{end} sec — Product B-roll/close-up with the supplied feature label '{normalized}' as an on-screen spec overlay."))
 
     shots.append(_lang(language,
         "Final 2–3 sec — Product hero shot; on-screen text: 'Check the full listing'.",
@@ -882,14 +969,84 @@ def _prohibited_terms(notes: Dict[str, List[str]]) -> List[str]:
     return _dedupe_items([x for x in terms if len(_normalize_for_dedupe(x)) >= 3])
 
 
+def _term_occurs(text: str, term: str) -> bool:
+    """Match a prohibited phrase as complete normalized words, including hashtags."""
+    normalized_term = _normalize_for_dedupe(term)
+    if not normalized_term:
+        return False
+
+    raw_text = unicodedata.normalize("NFKC", str(text))
+    normalized_text = _normalize_for_dedupe(raw_text)
+    if f" {normalized_term} " in f" {normalized_text} ":
+        return True
+
+    # Hashtags and camel-cased labels may concatenate words (e.g. #unverifiedANC,
+    #FDAapproved). Split lower-to-uppercase and acronym-to-word boundaries first.
+    split_text = re.sub(r"([a-z0-9])([A-Z]{2,})", r"\1 \2", raw_text)
+    split_text = re.sub(r"([A-Z]{2,})([a-z])", r"\1 \2", split_text)
+    normalized_split = _normalize_for_dedupe(split_text)
+    if f" {normalized_term} " in f" {normalized_split} ":
+        return True
+
+    compact_text = re.sub(r"[^a-z0-9]+", "", raw_text.casefold())
+    compact_term = re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKC", term).casefold())
+    if len(compact_term) >= 4 and compact_term in compact_text:
+        return True
+    return False
+
+
 def _find_restriction_violations(text: str, notes: Dict[str, List[str]]) -> List[str]:
-    normalized = f" {_normalize_for_dedupe(text)} "
-    violations = []
-    for term in _prohibited_terms(notes):
-        key = _normalize_for_dedupe(term)
-        if key and f" {key} " in normalized:
-            violations.append(term)
-    return violations
+    return [term for term in _prohibited_terms(notes) if _term_occurs(text, term)]
+
+
+def _strip_restricted_text(text: str, notes: Dict[str, List[str]]) -> str:
+    """Remove complete creator-facing sentences/clauses containing a prohibited claim."""
+    terms = _prohibited_terms(notes)
+    if not terms:
+        return deduplicate_text(text)
+
+    output_paragraphs: List[str] = []
+    for paragraph in re.split(r"\n\s*\n", str(text).strip()):
+        label = ""
+        match = re.match(r"^(OPENING|BODY|CLOSING|PANIMULA|GITNA|PANGWAKAS):\s*", paragraph, re.I)
+        if match:
+            label = match.group(1).upper() + ": "
+            paragraph = paragraph[match.end():]
+        # Keep semicolons as separators between safe clauses (feature lists, shot
+        # directions) instead of silently flattening them into run-on text.
+        clauses = re.split(r"(?<=[.!?])\s+|(?<=;)\s*", paragraph.strip())
+        safe_clauses = [
+            clause.strip()
+            for clause in clauses
+            if clause.strip() and not any(_term_occurs(clause, term) for term in terms)
+        ]
+        if safe_clauses:
+            output_paragraphs.append(label + " ".join(safe_clauses))
+    return deduplicate_text("\n\n".join(output_paragraphs))
+
+
+def sanitize_creator_pack(pack: Dict[str, Any], creator_notes: str = "") -> Dict[str, Any]:
+    """Sanitize an existing pack before display or export, using Creator notes restrictions."""
+    notes = classify_creator_notes(creator_notes)
+    sanitized = dict(pack)
+    for key in ("hooks", "scripts", "shot_list", "captions", "calls_to_action", "hashtags"):
+        cleaned = []
+        for item in sanitized.get(key, []):
+            value = _strip_internal_directives(str(item))
+            value = _strip_restricted_text(value, notes)
+            if value:
+                cleaned.append(value)
+        sanitized[key] = _dedupe_items(cleaned)
+
+    visible_text = " ".join(
+        str(item)
+        for key in ("hooks", "scripts", "shot_list", "captions", "calls_to_action", "hashtags")
+        for item in sanitized.get(key, [])
+    )
+    violations = _find_restriction_violations(visible_text, notes)
+    if violations:
+        raise ValueError("Could not safely remove prohibited Creator notes claims: " + ", ".join(violations))
+    return sanitized
 
 
 def _apply_postprocessing(pack: Dict[str, Any], brief: Dict[str, Any], notes: Dict[str, List[str]]) -> Dict[str, Any]:
@@ -922,7 +1079,9 @@ def _apply_postprocessing(pack: Dict[str, Any], brief: Dict[str, Any], notes: Di
             if _normalize_for_dedupe(caveat_copy) not in _normalize_for_dedupe(caption):
                 pack["captions"][0] = deduplicate_text(caption + " " + caveat_copy)
 
-    # Validate all creator-facing sections, including hashtag text.
+    # Strip any prohibited sentence from every creator-facing section. The final
+    # validation below is a fail-closed guard in case a pattern is missed.
+    pack = sanitize_creator_pack(pack, str(brief.get("creator_notes", "")))
     visible_items = [
         str(item)
         for key in ("hooks", "scripts", "shot_list", "captions", "calls_to_action", "hashtags")
@@ -976,7 +1135,18 @@ def _offline_pack(brief: Dict[str, Any]) -> Dict[str, Any]:
     angle = str(brief.get("angle", ANGLES[0]))
     tone = str(brief.get("tone", TONES[0]))
     price = str(brief.get("price", "")).strip()
-    notes = classify_creator_notes(str(brief.get("creator_notes", "")))
+    creator_notes = str(brief.get("creator_notes", ""))
+    notes = classify_creator_notes(creator_notes)
+
+    # If the user marks a supplied feature as prohibited/unverified, do not
+    # silently treat it as an approved fact or generate copy around it.
+    feature_conflicts = _find_restriction_violations(" ".join(features), notes)
+    if feature_conflicts:
+        raise ValueError(
+            "A supplied verified product feature conflicts with Creator notes restrictions: "
+            + ", ".join(feature_conflicts)
+            + ". Remove that feature or revise the notes before generating."
+        )
 
     hooks = _unique_hooks({**brief, "product_name": name}, features)
     while len(hooks) < 5:
@@ -1006,9 +1176,9 @@ def _offline_pack(brief: Dict[str, Any]) -> Dict[str, Any]:
         else ("OPENING", "BODY", "CLOSING")
     )
     scripts = [
-        f"{label_open}: {hooks[0]}\n\n{label_body}: {script_1_body}\n\n{label_close}: {_closing(language, angle, tone, name, 0)}",
-        f"{label_open}: {hooks[1]}\n\n{label_body}: {script_2_body}\n\n{label_close}: {_closing(language, angle, tone, name, 1)}",
-        f"{label_open}: {hooks[2]}\n\n{label_body}: {script_3_body}\n\n{label_close}: {_closing(language, angle, tone, name, 2)}",
+        f"{label_open}: {_script_opening(language, style, angle, tone, name, 0)}\n\n{label_body}: {script_1_body}\n\n{label_close}: {_closing(language, angle, tone, name, 0)}",
+        f"{label_open}: {_script_opening(language, style, angle, tone, name, 1)}\n\n{label_body}: {script_2_body}\n\n{label_close}: {_closing(language, angle, tone, name, 1)}",
+        f"{label_open}: {_script_opening(language, style, angle, tone, name, 2)}\n\n{label_body}: {script_3_body}\n\n{label_close}: {_closing(language, angle, tone, name, 2)}",
     ]
 
     feature_summary = _feature_join(features, language, 0)

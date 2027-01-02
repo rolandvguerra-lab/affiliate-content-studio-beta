@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any, Dict
 
+from src.generator import sanitize_creator_pack
+
 
 _EXPORT_BRIEF_KEYS = (
     "product_name", "category", "features", "price", "audience",
@@ -20,16 +22,18 @@ def prepare_export_brief(brief: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_export_json(brief: Dict[str, Any], pack: Dict[str, Any], generation_mode: str = "") -> str:
+    safe_pack = sanitize_creator_pack(pack, str(brief.get("creator_notes", "")))
     payload = {
         "brief": prepare_export_brief(brief),
-        "content_pack": pack,
+        "content_pack": safe_pack,
         "generation_mode": generation_mode,
         "review_reminder": "Review product facts, prices, availability, and platform rules before publishing.",
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def pack_to_markdown(pack: Dict[str, Any]) -> str:
+def pack_to_markdown(pack: Dict[str, Any], creator_notes: str = "") -> str:
+    safe_pack = sanitize_creator_pack(pack, creator_notes)
     sections = ["# Affiliate Content Pack"]
     for key, title in (
         ("hooks", "Hooks"),
@@ -40,7 +44,7 @@ def pack_to_markdown(pack: Dict[str, Any]) -> str:
         ("hashtags", "Hashtags"),
     ):
         sections.append(f"## {title}")
-        for item in pack.get(key, []):
+        for item in safe_pack.get(key, []):
             sections.append(f"- {item}")
     sections.append("\n> Review product claims, price details, availability, and platform rules before publishing.")
     return "\n\n".join(sections)

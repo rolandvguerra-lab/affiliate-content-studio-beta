@@ -1,3 +1,4 @@
+from pathlib import Path
 import itertools
 import json
 import re
@@ -269,3 +270,126 @@ def test_300_language_style_angle_tone_combinations_generate_valid_packs():
         assert len(pack["hooks"]) == 5
         assert len(pack["scripts"]) == 3
         assert all("i-frame" not in shot.casefold() for shot in pack["shot_list"])
+
+
+def test_shot_list_never_uses_legacy_i_frame_or_prompt_language():
+    pack, _ = generate_content_pack(sample_brief(angle="Product demonstration"))
+    shot_copy = " ".join(pack["shot_list"]).casefold()
+    assert "i-frame" not in shot_copy
+    assert "i-frame ang detail" not in shot_copy
+    assert "b-roll" in shot_copy or "close-up" in shot_copy
+    assert "on-screen" in shot_copy or "overlay" in shot_copy
+    assert not any(term in shot_copy for term in ["do not", "huwag", "unverified", "compliance"])
+
+
+def test_price_is_readable_and_present_in_script_and_caption_when_supplied():
+    price = "₱649 as of today"
+    pack, _ = generate_content_pack(sample_brief(price=price))
+    assert price in pack["scripts"][2]
+    assert price in pack["captions"][1]
+
+
+def test_restricted_sentences_are_removed_from_all_generated_sections():
+    notes = "Battery life varies by volume; do not claim medical cures, FDA approval, or unverified ANC"
+    pack, _ = generate_content_pack(sample_brief(creator_notes=notes))
+    visible = all_visible_copy(pack).casefold()
+    for forbidden in ["medical cures", "fda approval", "fda approved", "unverified anc", "anc"]:
+        assert forbidden not in visible
+    assert "battery life varies by volume" in visible
+
+
+def test_verified_feature_conflicting_with_creator_restriction_is_rejected():
+    brief = sample_brief(
+        features=["Bluetooth connection", "ANC", "Charging case included"],
+        creator_notes="Do not claim unverified ANC",
+    )
+    with pytest.raises(ValueError, match="feature conflicts with Creator notes restrictions"):
+        generate_content_pack(brief)
+
+
+def test_exports_resanitize_user_edited_content_using_creator_notes():
+    brief = sample_brief(creator_notes="Claims to avoid: FDA approval, unverified ANC, or medical cures")
+    pack, source = generate_content_pack(brief)
+    edited_pack = dict(pack)
+    edited_pack["hooks"] = ["Product check.", "This product has FDA approval.", "Review the details."] + pack["hooks"][3:]
+    edited_pack["shot_list"] = ["B-roll close-up.", "Show unverified ANC on screen."] + pack["shot_list"][2:]
+    edited_pack["hashtags"] = ["#affiliatefinds", "#unverifiedANC", "#FDAapproved"]
+    json_export = build_export_json(brief, edited_pack, source)
+    markdown_export = pack_to_markdown(edited_pack, creator_notes=brief["creator_notes"])
+    exported = (json_export + "\n" + markdown_export).casefold()
+    for forbidden in ["fda approval", "fda approved", "unverified anc", "medical cures"]:
+        assert forbidden not in exported
+
+
+def test_streamlit_apptest_reset_button_clears_form_and_generated_state():
+    streamlit = pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    app_path = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=20).run()
+    assert not at.exception
+
+    state_values = {
+        "product_name": "Resistance Bands",
+        "category": "Fitness",
+        "features": "Latex resistance bands",
+        "price": "₱649",
+        "audience": "Beginners",
+        "language": "Taglish",
+        "content_style": "Product Showcase",
+        "angle": "Product demonstration",
+        "tone": "Playful but honest",
+        "creator_notes": "Avoid medical claims",
+        "last_pack": {"hooks": ["sample"]},
+        "last_source": "offline",
+        "last_brief": {"creator_notes": "private restriction"},
+        "generation_id": 7,
+        "hook_7_0": "sample hook",
+        "script_7_0": "sample script",
+        "caption_7_0": "sample caption",
+        "cta_7_0": "sample CTA",
+        "shots_7": "sample shot",
+        "hashtags_7": "#sample",
+    }
+    for key, value in state_values.items():
+        at.session_state[key] = value
+
+    reset_button = next(button for button in at.button if button.label.startswith("↻ Reset / New product"))
+    reset_button.click().run()
+    assert not at.exception
+# Streamlit recreates form widget keys after the reset rerun.
+# Verify that the inputs have returned to their defaults.
+    form_defaults = {
+        "product_name": "",
+        "category": "",
+        "features": "",
+        "price": "",
+        "audience": "",
+        "language": "Taglish",
+        "content_style": "Honest Product Review",
+        "angle": "Honest product overview",
+        "tone": "Friendly and natural",
+        "creator_notes": "",
+}
+
+    for key, expected_value in form_defaults.items():
+        assert at.session_state[key] == expected_value
+
+# Generated content and dynamically keyed output widgets must be removed.
+    generated_keys = set(state_values) - set(form_defaults)
+
+    for key in generated_keys:
+        assert key not in at.session_state
+
+    assert not at.success
+
+
+def test_script_openings_are_standalone_and_not_copies_of_hooks():
+    pack, _ = generate_content_pack(sample_brief())
+    hook_set = {item.casefold() for item in pack["hooks"]}
+    script_openings = [script.split("\n\n", 1)[0].split(": ", 1)[1] for script in pack["scripts"]]
+    assert len({opening.casefold() for opening in script_openings}) == 3
+    assert all(opening.casefold() not in hook_set for opening in script_openings)
+    visible = all_visible_copy(pack).casefold()
+    assert "kung kino-consider mo" not in visible
+    assert "sunod," not in visible
