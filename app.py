@@ -18,7 +18,7 @@ def pack_to_markdown(pack):
 
 st.set_page_config(page_title="Affiliate Content Studio | Free Beta", page_icon="🛍️", layout="wide")
 st.title("🛍️ Affiliate Content Studio")
-st.caption("FREE BETA v0.1.5 · Turn verified product details into editable affiliate video content.")
+st.caption("FREE BETA v0.1.6 · Turn verified product details into editable affiliate video content.")
 st.info("Beta version: content is generated using built-in templates. Your entries are used to generate this session's content and are not saved to a personal account.")
 
 
@@ -52,7 +52,8 @@ with st.form("product_brief"):
     with c1:
         product_name = st.text_input("Product name *", placeholder="e.g. Wireless earbuds", key="product_name")
         category = st.text_input("Category", placeholder="e.g. Tech accessories", key="category")
-        features = st.text_area("Verified product features *", placeholder="One factual feature per line\nBluetooth connection\nCharging case included\nCompact design", height=140, key="features")
+        st.caption("Enter only features confirmed by the product listing or packaging. Use one feature per line; the examples below are not pre-filled product facts.")
+        features = st.text_area("Verified product features *", placeholder="One verified feature per line\nFeature 1\nFeature 2\nFeature 3", height=140, key="features")
         price = st.text_input("Price / promo (optional; enter verified details only)", placeholder="e.g. ₱499 as of today", key="price")
     with c2:
         audience = st.text_input("Target buyer", placeholder="e.g. Commuters who listen to music", key="audience")
@@ -60,7 +61,8 @@ with st.form("product_brief"):
         content_style = st.selectbox("Content style", ["Honest Product Review", "Problem-Solution", "Product Showcase", "Feature Breakdown", "Budget Finds / Budol Finds"], key="content_style")
         angle = st.selectbox("Content angle", ["Honest product overview", "Product demonstration", "Problem → solution", "Comparison", "Gift idea"], key="angle")
         tone = st.selectbox("Writing tone", ["Friendly and natural", "Practical and informative", "Playful but honest", "Calm and straightforward"], key="tone", help="Controls how the wording sounds: friendly, informative, playful, or calm. It does not create audio or voiceovers.")
-        creator_notes = st.text_area("Creator notes (optional)", placeholder="Your own experience, limitations, things to avoid...", height=95, key="creator_notes")
+        st.caption("Add real product caveats or limits, then separate claims to avoid with a semicolon. Example: 'The strap may feel tight on larger wrists; do not claim medical benefits'.")
+        creator_notes = st.text_area("Creator notes (optional)", placeholder="Product caveats, limitations, or claims to avoid...", height=95, key="creator_notes")
     submitted = st.form_submit_button("Generate content pack", type="primary", use_container_width=True)
 
 if submitted:

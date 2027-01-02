@@ -1,11 +1,15 @@
-"""Deterministic, fact-conscious affiliate content templates.
+"""Creator-ready, fact-conscious affiliate content generation.
 
-The hosted beta intentionally uses curated templates rather than a generative AI
-model. Language, content style, content angle, and writing tone each influence
-multiple output sections.
+The hosted beta uses deterministic templates (not an LLM). The prompt builder
+below documents the equivalent instruction set for a future LLM backend.
 """
+from __future__ import annotations
 
-from typing import List
+import json
+import re
+import unicodedata
+from typing import Any, Dict, List, Tuple
+
 from pydantic import BaseModel, Field
 
 
@@ -39,6 +43,31 @@ TONES = [
     "Calm and straightforward",
 ]
 
+# These phrases are internal editorial guidance, not customer-facing copy.
+_INTERNAL_DIRECTIVE_PATTERNS = [
+    r"do not simulate first[- ]hand use",
+    r"do not imply unlisted performance",
+    r"do not stage an unverified result",
+    r"do not add any unlisted specification",
+    r"panatilihing malinaw (?:ang )?(?:mga )?labels?",
+    r"huwag magkunwaring personal(?: itong)? nagamit",
+    r"no personal[- ]use claims muna",
+    r"product[- ]information overview ito",
+    r"features? lang ang kaya nating i[- ]confirm",
+    r"internal (?:rule|instruction|note)",
+]
+
+_PROHIBITION_START = re.compile(
+    r"^(?:do not|don't|dont|avoid|never|must not|no\b|huwag|wag|iwasan|bawal|"
+    r"avoid claiming|do not claim|don't claim)\b\s*[:,—-]?\s*",
+    re.IGNORECASE,
+)
+_NO_EXPERIENCE = re.compile(
+    r"^(?:no personal experience(?: yet)?|haven't used (?:it|the product)|"
+    r"have not used (?:it|the product)|not personally tested)\.?$",
+    re.IGNORECASE,
+)
+
 
 def _lang(language: str, taglish: str, filipino: str, english: str) -> str:
     if language == "Filipino":
@@ -48,434 +77,880 @@ def _lang(language: str, taglish: str, filipino: str, english: str) -> str:
     return taglish
 
 
-def _tone(language: str, tone: str):
-    """Return concise language-specific phrases for each writing tone."""
-    banks = {
-        "Taglish": {
-            "Friendly and natural": {"lead": "Tara,", "bridge": "Sunod,", "reaction": "Kung curious ka,", "close": "Kung interested ka,"},
-            "Practical and informative": {"lead": "Quick product check:", "bridge": "Next na detalye:", "reaction": "Para malinaw:", "close": "Para makumpleto ang info,"},
-            "Playful but honest": {"lead": "Wait lang—facts muna:", "bridge": "Next na silip:", "reaction": "No hype muna:", "close": "Bago ma-budol,"},
-            "Calm and straightforward": {"lead": "Simple product check:", "bridge": "Isa pang detalye:", "reaction": "Diretso sa facts:", "close": "Bago magdesisyon,"},
-        },
-        "Filipino": {
-            "Friendly and natural": {"lead": "Tara,", "bridge": "Sunod,", "reaction": "Kung gusto mong malaman,", "close": "Kung interesado ka,"},
-            "Practical and informative": {"lead": "Pagsusuri ng produkto:", "bridge": "Susunod na detalye:", "reaction": "Para malinaw:", "close": "Para kumpleto ang impormasyon,"},
-            "Playful but honest": {"lead": "Sandali—datos muna:", "bridge": "Silipin naman natin:", "reaction": "Walang hype:", "close": "Bago mag-checkout,"},
-            "Calm and straightforward": {"lead": "Simpleng pagsusuri:", "bridge": "Isa pang detalye:", "reaction": "Direkta sa impormasyon:", "close": "Bago magpasya,"},
-        },
-        "English": {
-            "Friendly and natural": {"lead": "Let's take a look:", "bridge": "Next,", "reaction": "If you're curious,", "close": "If this interests you,"},
-            "Practical and informative": {"lead": "Product check:", "bridge": "Next detail:", "reaction": "For clarity,", "close": "For complete information,"},
-            "Playful but honest": {"lead": "Hold on—facts first:", "bridge": "One more look:", "reaction": "No hype, just facts:", "close": "Before checkout,"},
-            "Calm and straightforward": {"lead": "A simple product check:", "bridge": "One more detail:", "reaction": "To keep it clear,", "close": "Before deciding,"},
+def _split_note_clauses(notes: str) -> List[str]:
+    """Split free-form notes into clauses while keeping caveats intact."""
+    if not notes:
+        return []
+    raw_parts = re.split(r"[;\n]+|(?<=[.!?])\s+", notes.strip())
+    return [re.sub(r"\s+", " ", p).strip(" \t-•") for p in raw_parts if p.strip(" \t-•")]
+
+
+def classify_creator_notes(notes: str) -> Dict[str, List[str]]:
+    """Separate user-provided limitations from strict negative constraints.
+
+    Example:
+      'Heavy bands feel tight on larger ankles; do not claim rehab benefits'
+    becomes one caveat plus one restriction. The latter is never echoed to users.
+    """
+    caveats: List[str] = []
+    restrictions: List[str] = []
+    context: List[str] = []
+    for clause in _split_note_clauses(notes):
+        if _NO_EXPERIENCE.match(clause):
+            context.append(clause.rstrip("."))
+            restrictions.append("Do not imply first-hand use or personal experience.")
+            continue
+        match = _PROHIBITION_START.match(clause)
+        if match:
+            restriction = clause[match.end():].strip(" .:;,-")
+            restriction = re.sub(r"^(?:claim|claiming|claims|say|state|stating|mention|mentioning)\s+", "", restriction, flags=re.I)
+            if restriction:
+                restrictions.append(restriction)
+            continue
+        # Labelled headings are not themselves caveats.
+        if re.match(r"^(?:caveats?|limitations?|things to avoid|avoid|notes?)\s*:\s*$", clause, re.I):
+            continue
+        caveats.append(clause.rstrip("."))
+    return {
+        "caveats": _dedupe_items(caveats),
+        "restrictions": _dedupe_items(restrictions),
+        "context": _dedupe_items(context),
+    }
+
+
+def build_generation_prompt(brief: Dict[str, Any]) -> Dict[str, str]:
+    """Return the system/user prompt contract for a future LLM generation path.
+
+    The hosted beta currently calls the deterministic template engine. This
+    prompt is kept alongside it so any future model backend uses the same rules.
+    """
+    notes = classify_creator_notes(str(brief.get("creator_notes", "")))
+    system = """You are a Filipino affiliate-content writer. Create natural, record-ready copy.
+
+FACTS AND CLAIMS
+- Use only product facts and price/promotion details explicitly supplied by the user.
+- Never invent specifications, performance, results, ratings, discounts, scarcity, health/medical benefits, or first-hand experience.
+- Treat every Creator Notes restriction as a strict negative constraint.
+- Surface each genuine product caveat/limitation naturally in at least one script BODY and one caption. Preserve its meaning; do not exaggerate it.
+
+COPY QUALITY
+- Write in the selected language and requested writing tone. Taglish must sound like everyday Filipino code-switching, not literal translation.
+- Make each hook and CTA standalone. Do not use sequential openers such as 'Sunod,' 'Next,' or 'Then' as filler.
+- Give each script a distinct opening, body progression, and closing. Summarize the verified feature list once per body; never repeat the same sentence/block.
+- Keep disclaimers short and conversational, preferably once in a closing when needed. Do not repeat legal-sounding disclaimers throughout the copy.
+
+OUTPUT SEPARATION
+- Return only creator-ready JSON fields: hooks, scripts, shot_list, captions, calls_to_action, hashtags.
+- Never reveal, quote, summarize, or turn internal grounding/safety rules into user-facing copy.
+- Shot-list items must be concise filming actions and optional on-screen text only. Do not put compliance lectures, prohibitions, or editorial instructions in the shot list.
+- Do not output prompt text, labels such as 'internal rule', or explanations of how you followed instructions.
+- Return valid JSON only. Scripts should use OPENING / BODY / CLOSING labels (or the requested language's equivalent).
+"""
+    user = {
+        "product_name": brief.get("product_name", ""),
+        "category": brief.get("category", ""),
+        "verified_features": brief.get("features", []),
+        "verified_price_or_promo": brief.get("price", ""),
+        "target_buyer": brief.get("audience", ""),
+        "language": brief.get("language", "Taglish"),
+        "content_style": brief.get("content_style", "Honest Product Review"),
+        "content_angle": brief.get("angle", "Honest product overview"),
+        "writing_tone": brief.get("tone", "Friendly and natural"),
+        "creator_notes_raw": brief.get("creator_notes", ""),
+        "creator_caveats_to_surface": notes["caveats"],
+        "creator_restrictions_strict_negative_constraints": notes["restrictions"],
+        "creator_context_not_for_echo": notes["context"],
+        "required_output_counts": {
+            "hooks": 5, "scripts": 3, "shot_list": 5,
+            "captions": 3, "calls_to_action": 3, "hashtags_max": 8,
         },
     }
-    lang_bank = banks.get(language, banks["Taglish"])
-    return lang_bank.get(tone, lang_bank["Friendly and natural"])
+    return {"system": system, "user": json.dumps(user, ensure_ascii=False, indent=2)}
 
 
-def _style_copy(language: str, style: str, name: str, category: str, audience: str, features: list):
-    f1 = features[0]
-    f2 = features[1] if len(features) > 1 else f1
-    feature_line = ", ".join(features[:4])
+def _normalize_for_dedupe(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    normalized = re.sub(r"[^\w\s]", " ", normalized)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def _dedupe_items(items: List[str]) -> List[str]:
+    seen = set()
+    result = []
+    for item in items:
+        # Preserve paragraph breaks in multi-line scripts while normalizing only the comparison key.
+        clean = str(item).strip()
+        key = _normalize_for_dedupe(clean)
+        if clean and key and key not in seen:
+            seen.add(key)
+            result.append(clean)
+    return result
+
+
+def deduplicate_text(text: str) -> str:
+    """Remove repeated sentences/paragraphs within a creator-facing text block."""
+    paragraphs = re.split(r"\n\s*\n", text.strip())
+    output_paragraphs = []
+    seen_paragraphs = set()
+    for paragraph in paragraphs:
+        label_match = re.match(r"^(OPENING|BODY|CLOSING|PANIMULA|GITNA|PANGWAKAS):\s*", paragraph, re.I)
+        label = label_match.group(1).upper() if label_match else ""
+        body = paragraph[label_match.end():] if label_match else paragraph
+        sentences = re.split(r"(?<=[.!?])\s+", body.strip())
+        kept = []
+        seen_sentences = set()
+        for sentence in sentences:
+            sentence = sentence.strip()
+            key = _normalize_for_dedupe(sentence)
+            if sentence and key and key not in seen_sentences:
+                seen_sentences.add(key)
+                kept.append(sentence)
+        cleaned_body = " ".join(kept)
+        if not cleaned_body:
+            continue
+        full = f"{label}: {cleaned_body}" if label else cleaned_body
+        pkey = _normalize_for_dedupe(full)
+        if pkey not in seen_paragraphs:
+            seen_paragraphs.add(pkey)
+            output_paragraphs.append(full)
+    return "\n\n".join(output_paragraphs)
+
+
+def _strip_internal_directives(text: str) -> str:
+    """Remove accidental internal-rule sentences without flattening script labels."""
+    paragraphs = re.split(r"\n\s*\n", text.strip())
+    cleaned_paragraphs = []
+    for paragraph in paragraphs:
+        parts = re.split(r"(?<=[.!?])\s+", paragraph.strip())
+        kept = []
+        for part in parts:
+            if any(re.search(pattern, part, re.I) for pattern in _INTERNAL_DIRECTIVE_PATTERNS):
+                continue
+            if re.search(r"\b(?:do not|don't|never|huwag|wag|iwasan)\b", part, re.I):
+                # Internal prohibitions belong in the generation contract, not the copy.
+                continue
+            if part.strip():
+                kept.append(part.strip())
+        if kept:
+            cleaned_paragraphs.append(" ".join(kept))
+    return "\n\n".join(cleaned_paragraphs)
+
+
+def _surface_caveat(caveat: str, language: str) -> str:
+    return _lang(
+        language,
+        f"Quick heads-up lang: {caveat}.",
+        f"Paalala lang: {caveat}.",
+        f"One thing to note: {caveat}.",
+    )
+
+
+def _surface_caveats(caveats: List[str], language: str) -> str:
+    if not caveats:
+        return ""
+    if len(caveats) == 1:
+        return _surface_caveat(caveats[0], language)
+    first = _surface_caveat(caveats[0], language)
+    additional = _lang(language, " Note rin: ", " Isa pang paalala: ", " Also note: ")
+    return first + additional + "; ".join(c.rstrip(".") for c in caveats[1:]) + "."
+
+
+def _tone_line(language: str, tone: str, product_name: str, index: int = 0) -> str:
     banks = {
         "Taglish": {
-            "Honest Product Review": {
-                "hooks": [
-                    f"Bago ka mag-checkout ng {name}, silipin muna natin ang listed details.",
-                    f"Product information muna tayo: ito ang nakasaad para sa {name}.",
-                    f"Ano ang confirmed sa listing ng {name}? I-check natin isa-isa.",
-                    f"No personal-use claims muna—facts lang tungkol sa {name}.",
-                    f"I-compare ang listed features ng {name} sa actual needs mo.",
-                ],
-                "body": f"Based sa details na inilagay mo, listed ang {feature_line}. Product-information overview ito, hindi personal review o guarantee ng performance.",
-                "caption": f"Honest product check: {name}. Listed features lang muna—{feature_line}. I-verify ang full details sa listing.",
-                "shot": "Show the product and the matching listing details; keep the information factual and readable.",
-            },
-            "Problem-Solution": {
-                "hooks": [
-                    f"Student or commuter ka ba na naghahanap ng {category.lower()}? Check natin ang {name}.",
-                    f"Kung priority mo ang {f1.lower()}, tingnan muna kung listed ito sa {name}.",
-                    f"Bago pumili ng {category.lower()}, i-match muna ang features sa needs mo.",
-                    f"May specific need ka? Start tayo sa verified details ng {name}.",
-                    f"Hindi lahat ng product bagay sa lahat—check natin kung relevant sa'yo ang {name}.",
-                ],
-                "body": f"Kung kabilang ka sa {audience.lower()}, isipin kung relevant sa'yo ang {f1.lower()}. Nakalista rin ang {f2.lower()}. Features lang ang kaya nating i-confirm; ikaw ang mag-assess kung tugma ito sa needs mo.",
-                "caption": f"Need check muna: {name}. Listed ang {feature_line}. Tingnan kung aligned ang features sa needs mo—walang assumed results.",
-                "shot": "Open with a relatable everyday context, then show the specific listed feature connected to that need. Do not stage an unverified result.",
-            },
-            "Product Showcase": {
-                "hooks": [
-                    f"Quick showcase ng {name}—product muna ang focus natin.",
-                    f"Ito ang {name}. Silipin natin ang itsura at listed features nito.",
-                    f"Close-up muna tayo sa {name}, then check ang product details.",
-                    f"Let's take a closer look sa {name}, one feature at a time.",
-                    f"Kung curious ka sa {name}, samahan mo akong i-check ang details.",
-                ],
-                "body": f"Ipakita muna nang malinaw ang {name}. Then i-highlight ang listed details: {feature_line}. Visual showcase ito ng item at ng information na provided—hindi demo ng unverified performance.",
-                "caption": f"Product showcase: silipin ang {name}. Close-up ng item plus these listed features: {feature_line}.",
-                "shot": "Use a clean hero shot, a slow product close-up, and separate readable feature labels. Keep each shot focused on one visual detail.",
-            },
-            "Feature Breakdown": {
-                "hooks": [
-                    f"Tatlong listed features ng {name}—isa-isahin natin.",
-                    f"Ano ang features ng {name}? Quick breakdown tayo, one by one.",
-                    f"Unahin natin ang {f1}, then tingnan ang next details.",
-                    f"Hindi specs overload—simple feature check lang para sa {name}.",
-                    f"Let's break down ang listed features ng {name}, one at a time.",
-                ],
-                "body": f"Feature one: {f1}. Feature two: {f2}. Next, {features[2] if len(features) > 2 else f1}. Iyan ang mga nakalistang details. I-explain ang bawat isa gamit lang ang confirmed information.",
-                "caption": f"Feature breakdown ng {name}: 1) {f1}; 2) {f2}; 3) {features[2] if len(features) > 2 else f1}. Details muna bago checkout.",
-                "shot": "Give each supplied feature its own close-up or accurate listing card; show one feature per shot and keep its label on screen.",
-            },
-            "Budget Finds / Budol Finds": {
-                "hooks": [
-                    f"May nakita kang {name}? Budol check muna—facts bago checkout.",
-                    f"Nasa cart mo na ba ang {name}? Silipin muna natin ang listed details.",
-                    f"Bago ma-budol, alamin muna kung ano ang included sa {name}.",
-                    f"Product find of the day? Check muna natin ang details ng {name}.",
-                    f"Casual budol check tayo, pero verified details lang tungkol sa {name}.",
-                ],
-                "body": f"Budol-check ang style natin, pero facts pa rin. Nakalista sa product info ang {feature_line}. Hindi natin tatawaging mura, sulit, o discounted kung walang verified price comparison.",
-                "caption": f"Budol check muna: {name}. Listed details: {feature_line}. Check ang current price at seller info bago mag-decide.",
-                "shot": "Use a casual product-find reveal, then show the listed features and current listing price only if the user supplied a verified price.",
-            },
+            "Friendly and natural": [
+                f"Tara, tingnan natin kung bagay sa needs mo ang {product_name}.",
+                "Simple check lang para alam mo kung ano ang included.",
+                "Ikaw pa rin ang makakapagsabi kung fit ito sa hanap mo.",
+            ],
+            "Practical and informative": [
+                "I-compare ang bawat detail sa actual requirements mo.",
+                "Focus tayo sa listed information para madaling i-check.",
+                "Mas useful ang comparison kapag pare-pareho ang criteria.",
+            ],
+            "Playful but honest": [
+                "Walang dagdag na hype—ito lang ang nakalista.",
+                "Budol responsibly: check muna ang details.",
+                "Mas okay ang sure kaysa sa puro hula.",
+            ],
+            "Calm and straightforward": [
+                "Ito ang mga detalye para makapagdesisyon ka nang maayos.",
+                "Simple at diretso lang ang product check na ito.",
+                "Piliin base sa features na talagang kailangan mo.",
+            ],
         },
         "Filipino": {
-            "Honest Product Review": {
-                "hooks": [f"Bago bumili ng {name}, tingnan muna natin ang mga nakalistang detalye nito.", f"Narito ang impormasyong ibinigay tungkol sa {name}.", f"Ano ang nakasaad sa listahan ng {name}? Suriin natin isa-isa.", f"Mga kumpirmadong detalye muna tungkol sa {name}, hindi personal na pagsusuri.", f"Ihambing ang mga nakalistang tampok ng {name} sa iyong pangangailangan."],
-                "body": f"Ayon sa impormasyong inilagay mo, nakalista ang {feature_line}. Buod ito ng product information, hindi pahayag ng personal na paggamit o garantiya ng performance.",
-                "caption": f"Pagsusuri sa detalye: {name}. Mga nakalistang tampok lamang: {feature_line}. Beripikahin ang buong impormasyon sa listing.",
-                "shot": "Ipakita ang produkto at ang katumbas na detalye sa listing; panatilihing malinaw at makatotohanan ang impormasyon.",
-            },
-            "Problem-Solution": {
-                "hooks": [f"Naghahanap ka ba ng {category.lower()}? Suriin natin kung tugma sa kailangan mo ang {name}.", f"Kung mahalaga sa iyo ang {f1.lower()}, tingnan kung nakalista ito sa {name}.", f"Bago pumili ng {category.lower()}, ihambing muna ang mga tampok sa iyong pangangailangan.", f"May partikular kang kailangan? Magsimula tayo sa mga detalye ng {name}.", f"Hindi lahat ng produkto ay para sa lahat—suriin muna ang {name}."],
-                "body": f"Kung kabilang ka sa {audience.lower()}, isipin kung mahalaga sa iyo ang {f1.lower()}. Nakalista rin ang {f2.lower()}. Ikaw ang magpapasya kung ang mga tampok na ito ay angkop sa iyong pangangailangan.",
-                "caption": f"Suriin muna ang pangangailangan mo: {name}. Nakalista ang {feature_line}. Tingnan kung angkop ang mga tampok—huwag magpalagay ng resulta.",
-                "shot": "Magsimula sa karaniwang sitwasyon, pagkatapos ay ipakita ang nakalistang tampok na may kaugnayan dito. Huwag magpakita ng hindi beripikadong resulta.",
-            },
-            "Product Showcase": {
-                "hooks": [f"Silipin natin ang {name} at ang mga nakalistang tampok nito.", f"Ito ang {name}. Tingnan natin nang malinaw ang produkto at mga detalye.", f"Malapitan muna nating tingnan ang {name}, saka ang mga nakalistang tampok.", f"Narito ang mabilis na pagpapakilala sa {name}.", f"Kung nais mong malaman ang tungkol sa {name}, magsimula tayo sa itsura at detalye nito."],
-                "body": f"Ipakita muna nang malinaw ang {name}. Pagkatapos, isa-isahing ipakita ang mga nakalistang detalye: {feature_line}. Pagpapakita ito ng produkto at ng impormasyong ibinigay, hindi ng hindi beripikadong performance.",
-                "caption": f"Pagpapakilala sa {name}. Ipakita nang malapitan ang produkto at ang mga nakalistang tampok: {feature_line}.",
-                "shot": "Gumamit ng malinaw na pangunahing kuha, malapitan na kuha ng produkto, at magkakahiwalay na label ng mga tampok.",
-            },
-            "Feature Breakdown": {
-                "hooks": [f"Tatlong nakalistang tampok ng {name}—isa-isahin natin.", f"Ano ang mga tampok ng {name}? Narito ang maikling paghahati-hati.", f"Unahin natin ang {f1}, kasunod ang iba pang detalye.", f"Isa-isahin natin sa simpleng paraan ang mga tampok ng {name}.", f"Narito ang mga nakalistang tampok ng {name}, paisa-isa."],
-                "body": f"Unang tampok: {f1}. Ikalawa: {f2}. Ikatlo: {features[2] if len(features) > 2 else f1}. Ipakaliwanag ang bawat isa gamit lamang ang impormasyong kumpirmado.",
-                "caption": f"Mga tampok ng {name}: 1) {f1}; 2) {f2}; 3) {features[2] if len(features) > 2 else f1}. Suriin ang buong detalye bago bumili.",
-                "shot": "Bigyan ng sariling close-up o malinaw na listing card ang bawat tampok; isang tampok bawat kuha.",
-            },
-            "Budget Finds / Budol Finds": {
-                "hooks": [f"May nakita kang {name}? Suriin muna natin ang detalye bago bumili.", f"Nasa cart mo na ba ang {name}? Tingnan muna ang mga nakalistang detalye.", f"Bago mag-checkout, alamin muna natin kung ano ang kasama sa {name}.", f"May bagong produktong nakita? Narito ang dapat suriin tungkol sa {name}.", f"Tingnan muna natin ang impormasyon tungkol sa {name} bago magpasya."],
-                "body": f"Kaswal na product check ang approach natin, pero manatili tayo sa facts. Nakalista ang {feature_line}. Huwag sabihing mura o sulit kung walang beripikadong paghahambing ng presyo.",
-                "caption": f"Product check muna: {name}. Mga nakalistang detalye: {feature_line}. Suriin ang kasalukuyang presyo at seller bago magpasya.",
-                "shot": "Gumamit ng kaswal na product reveal, pagkatapos ay ipakita ang mga tampok at ang aktuwal na presyo sa listing kung na-verify ito.",
-            },
+            "Friendly and natural": [
+                f"Tingnan natin kung bagay sa pangangailangan mo ang {product_name}.",
+                "Simple lang ang pagsusuri para makita ang mga kasama.",
+                "Ikaw ang makakapagpasya kung angkop ito sa iyo.",
+            ],
+            "Practical and informative": [
+                "Ihambing ang bawat detalye sa aktuwal mong kailangan.",
+                "Unahin natin ang impormasyong nakalista para madaling suriin.",
+                "Mas maayos ang paghahambing kung pareho ang pamantayan.",
+            ],
+            "Playful but honest": [
+                "Walang dagdag na hype—ito lang ang nakasaad.",
+                "Bago bumili, tingnan muna ang mga detalye.",
+                "Mas mabuting sigurado kaysa manghula.",
+            ],
+            "Calm and straightforward": [
+                "Narito ang mga detalye para makapagpasya ka nang maayos.",
+                "Simple at malinaw ang pagsusuring ito.",
+                "Piliin batay sa mga tampok na kailangan mo.",
+            ],
         },
         "English": {
-            "Honest Product Review": {
-                "hooks": [f"Before buying {name}, let's review its listed details.", f"Here is the product information supplied for {name}.", f"What does the listing actually say about {name}? Let's check.", f"Confirmed details first—not a personal-use review of {name}.", f"Compare the listed features of {name} with your needs."],
-                "body": f"The information you entered lists {feature_line}. This is a product-information summary, not a claim of personal use or a performance guarantee.",
-                "caption": f"Honest product check: {name}. Listed features only: {feature_line}. Verify the complete details on the listing.",
-                "shot": "Show the product and the matching listing details; keep the information factual and readable.",
-            },
-            "Problem-Solution": {
-                "hooks": [f"Looking for {category.lower()}? Let's see whether {name} fits your needs.", f"If {f1.lower()} matters to you, check whether {name} lists it.", f"Before choosing {category.lower()}, compare the listed features with your needs.", f"Have a specific need? Start with the verified details of {name}.", f"Not every product fits everyone—review {name} before deciding."],
-                "body": f"If you are part of the {audience.lower()} audience, consider whether {f1.lower()} matters to you. {f2} is also listed. Decide whether these details fit your needs; do not assume a result.",
-                "caption": f"Need check: {name}. Listed features: {feature_line}. Decide whether they match your needs without assuming a result.",
-                "shot": "Open with a relatable everyday context, then show the specific listed feature connected to that need. Do not stage an unverified result.",
-            },
-            "Product Showcase": {
-                "hooks": [f"Let's take a closer look at {name} and its listed features.", f"Here is {name}. Let's show the item and its product details.", f"Start with a product close-up, then review the details of {name}.", f"A quick visual introduction to {name}.", f"Curious about {name}? Let's focus on the item and its listed features."],
-                "body": f"Show {name} clearly first. Then highlight the listed details one by one: {feature_line}. This is a visual showcase of the item and supplied information, not an unsupported performance demonstration.",
-                "caption": f"Product showcase: take a closer look at {name}. Show the item and these listed features: {feature_line}.",
-                "shot": "Use a clean hero shot, a slow product close-up, and separate readable feature labels. Keep each shot focused on one visual detail.",
-            },
-            "Feature Breakdown": {
-                "hooks": [f"Three listed features of {name}—let's break them down.", f"What features are listed for {name}? Here is a quick breakdown.", f"Start with {f1}, then review the next details.", f"Let's explain the listed features of {name} one at a time.", f"Here are the supplied features of {name}, in order."],
-                "body": f"First listed feature: {f1}. Second: {f2}. Third: {features[2] if len(features) > 2 else f1}. Explain each item using only the supplied information.",
-                "caption": f"Feature breakdown for {name}: 1) {f1}; 2) {f2}; 3) {features[2] if len(features) > 2 else f1}. Review the full listing before buying.",
-                "shot": "Give each supplied feature its own close-up or accurate listing card; show one feature per shot and keep its label on screen.",
-            },
-            "Budget Finds / Budol Finds": {
-                "hooks": [f"Found {name}? Check the details before adding it to your cart.", f"Considering {name}? Start with the listed features.", f"Before checkout, see what is actually listed for {name}.", f"A new product find? Review the facts about {name} first.", f"A casual product check for {name}—details before decisions."],
-                "body": f"Use a casual product-find approach, but stay with the facts. The listing information supplied includes {feature_line}. Do not call it cheap or a bargain without verified price comparisons.",
-                "caption": f"Product check before checkout: {name}. Listed details: {feature_line}. Verify the current price and seller information.",
-                "shot": "Use a casual product-find reveal, then show the listed features and current listing price only if the user supplied a verified price.",
-            },
+            "Friendly and natural": [
+                f"Let's see whether {product_name} fits what you need.",
+                "Here is a simple look at what is included.",
+                "You can decide whether it matches what you are looking for.",
+            ],
+            "Practical and informative": [
+                "Compare each detail with your actual requirements.",
+                "The focus is on the information provided in the listing.",
+                "A fair comparison uses the same criteria for each option.",
+            ],
+            "Playful but honest": [
+                "No extra hype—just the details provided.",
+                "Check the facts before you add it to your cart.",
+                "A careful check beats a guess.",
+            ],
+            "Calm and straightforward": [
+                "These details can help you make an informed decision.",
+                "This is a simple, direct product overview.",
+                "Choose based on the features you actually need.",
+            ],
         },
     }
-    lang_bank = banks.get(language, banks["Taglish"])
-    return lang_bank.get(style, lang_bank["Honest Product Review"])
+    language_bank = banks.get(language, banks["Taglish"])
+    tone_bank = language_bank.get(tone, language_bank["Friendly and natural"])
+    return tone_bank[index % len(tone_bank)]
 
 
-
-def _style_script_alt(language: str, style: str) -> str:
-    banks = {
-        "Taglish": {
-            "Honest Product Review": "Ihiwalay ang listed facts sa assumptions. Kung hindi mo pa personally nagagamit ang item, huwag magbigay ng personal verdict.",
-            "Problem-Solution": "Ipakita ang situation, banggitin ang relevant listed feature, at hayaang viewer ang mag-assess kung fit ito sa kanya.",
-            "Product Showcase": "Keep the camera on the actual item; let the close-up shots and feature labels support the presentation.",
-            "Feature Breakdown": "One feature at a time tayo. Pause after each detail para madaling sundan ng viewers.",
-            "Budget Finds / Budol Finds": "Casual ang delivery, pero facts pa rin. Huwag gumamit ng fake sale, cheap, o sulit claims.",
-        },
-        "Filipino": {
-            "Honest Product Review": "Ihiwalay ang nakalistang datos sa palagay. Kung hindi mo pa nagagamit ang item, huwag magbigay ng personal na hatol.",
-            "Problem-Solution": "Ipakita ang sitwasyon, banggitin ang kaugnay na tampok, at hayaang magpasya ang manonood kung angkop ito.",
-            "Product Showcase": "Ituon ang camera sa aktuwal na produkto; suportahan ang pagpapakita gamit ang malinaw na kuha at label.",
-            "Feature Breakdown": "Isang tampok sa bawat pagkakataon. Huminto sandali pagkatapos ng bawat detalye para madaling sundan.",
-            "Budget Finds / Budol Finds": "Kaswal ang paraan ng pagsasalita, pero manatili sa datos. Huwag mag-imbento ng sale o diskuwento.",
-        },
-        "English": {
-            "Honest Product Review": "Separate listed facts from assumptions. If you have not used the item, do not give a first-hand verdict.",
-            "Problem-Solution": "Show the situation, mention the relevant listed feature, and let viewers decide whether it fits their needs.",
-            "Product Showcase": "Keep the camera on the actual item; use clear close-ups and labels to support the presentation.",
-            "Feature Breakdown": "Cover one feature at a time. Pause after each detail so viewers can follow along.",
-            "Budget Finds / Budol Finds": "Keep the delivery casual but factual. Do not invent sale, discount, or bargain claims.",
-        },
+def _opener(language: str, tone: str, style: str, name: str, category: str, feature: str, idx: int) -> str:
+    """Create standalone openers with tone/style-specific wording, never sequence words."""
+    taglish = {
+        "Honest Product Review": [
+            f"Bago ka mag-checkout ng {name}, listing check lang muna tayo.",
+            f"Curious ka sa {name}? Ito ang details na puwede mong i-check.",
+            f"May tatlong listed features ang {name} na worth tingnan.",
+            f"Facts muna bago add to cart—kilalanin natin ang {name}.",
+            f"Kung kino-consider mo ang {name}, start tayo sa confirmed details.",
+        ],
+        "Problem-Solution": [
+            f"Student or commuter ka ba? Check kung relevant sa'yo ang {name}.",
+            f"Kung kailangan mo ng {category.lower()}, tingnan ang listed features ng {name}.",
+            f"May specific need ka? Baka worth i-check ang {feature.lower()} sa {name}.",
+            f"Bago pumili ng {category.lower()}, i-match ang features sa needs mo.",
+            f"Tingnan kung may feature ang {name} na pasok sa hanap mo.",
+        ],
+        "Product Showcase": [
+            f"Tara, close-up tayo sa {name}.",
+            f"Ganito ang itsura ng {name}—silipin natin ang details.",
+            f"Product focus tayo: {name} at ang listed features nito.",
+            f"Kung curious ka sa {name}, check natin ang itsura at details.",
+            f"Quick visual tour tayo ng {name}.",
+        ],
+        "Feature Breakdown": [
+            f"Tatlong listed features ng {name}, i-breakdown natin.",
+            f"Ano ang nakalista para sa {name}? Tingnan natin ang bawat feature.",
+            f"Feature check tayo sa {name}, starting with {feature}.",
+            f"Gusto mo ng clear product breakdown? Ito ang details ng {name}.",
+            f"Ihiwalay natin ang bawat feature ng {name} para madaling ma-compare.",
+        ],
+        "Budget Finds / Budol Finds": [
+            f"May nakita kang {name}? Check muna bago ma-budol.",
+            f"Nasa cart mo na ba ang {name}? Tingnan muna ang details.",
+            f"Budol check tayo: ano ba talaga ang listed sa {name}?",
+            f"Bago mag-checkout, alamin kung ano ang kasama sa {name}.",
+            f"Product find alert: silipin muna ang details ng {name}.",
+        ],
     }
-    return banks.get(language, banks["Taglish"]).get(style, banks["Taglish"]["Honest Product Review"])
+    filipino = {
+        "Honest Product Review": [
+            f"Bago bumili ng {name}, tingnan muna natin ang nakalistang detalye.",
+            f"Curious ka ba sa {name}? Narito ang impormasyong puwedeng suriin.",
+            f"May tatlong tampok ang {name} na dapat mong tingnan.",
+            f"Suriin muna ang detalye ng {name} bago magpasya.",
+            f"Kung pinag-iisipan mo ang {name}, magsimula tayo sa mga kumpirmadong detalye.",
+        ],
+        "Problem-Solution": [
+            f"Estudyante o commuter ka ba? Suriin kung angkop sa iyo ang {name}.",
+            f"Kung naghahanap ka ng {category.lower()}, tingnan ang mga tampok ng {name}.",
+            f"May partikular kang kailangan? Suriin ang {feature.lower()} sa {name}.",
+            f"Bago pumili ng {category.lower()}, itugma muna ang mga tampok sa kailangan mo.",
+            f"Tingnan kung may tampok ang {name} na tugma sa hinahanap mo.",
+        ],
+        "Product Showcase": [
+            f"Tingnan natin nang malapitan ang {name}.",
+            f"Ganito ang itsura ng {name}; suriin natin ang mga detalye.",
+            f"Pagtuunan natin ng pansin ang {name} at ang mga nakalistang tampok nito.",
+            f"Kung nais mong makita ang {name}, narito ang mabilis na pagpapakilala.",
+            f"Tingnan natin ang itsura at detalye ng {name}.",
+        ],
+        "Feature Breakdown": [
+            f"Tatlong nakalistang tampok ng {name}; isa-isahin natin.",
+            f"Ano ang nakasaad para sa {name}? Tingnan natin ang bawat tampok.",
+            f"Suriin natin ang {name}, simula sa {feature}.",
+            f"Narito ang maikling paghahati-hati ng mga detalye ng {name}.",
+            f"Isa-isahin natin ang mga tampok ng {name} para madaling maikumpara.",
+        ],
+        "Budget Finds / Budol Finds": [
+            f"May nakita kang {name}? Suriin muna bago bumili.",
+            f"Nasa cart mo na ba ang {name}? Tingnan muna ang mga detalye.",
+            f"Tingnan natin kung ano talaga ang nakalista para sa {name}.",
+            f"Bago bumili, alamin muna kung ano ang kasama sa {name}.",
+            f"May bagong product find? Suriin muna ang detalye ng {name}.",
+        ],
+    }
+    english = {
+        "Honest Product Review": [
+            f"Before checkout, here is a quick listing check for {name}.",
+            f"Curious about {name}? These are the details to review.",
+            f"Here are three listed features of {name} worth checking.",
+            f"Facts first: take a closer look at {name}.",
+            f"Considering {name}? Start with the confirmed details.",
+        ],
+        "Problem-Solution": [
+            f"Are you a student or commuter? See whether {name} fits your needs.",
+            f"Looking for {category.lower()}? Review the listed features of {name}.",
+            f"Have a specific need? Check the listed {feature.lower()} on {name}.",
+            f"Before choosing {category.lower()}, match the features to your needs.",
+            f"See whether {name} has a feature that fits what you need.",
+        ],
+        "Product Showcase": [
+            f"Let's get a closer look at {name}.",
+            f"Here is {name}; let's take a look at its details.",
+            f"The focus is {name} and its listed features.",
+            f"Curious about {name}? Here is a quick visual tour.",
+            f"Take a quick look at {name} and its listed details.",
+        ],
+        "Feature Breakdown": [
+            f"Three listed features of {name}: let's break them down.",
+            f"What does the listing say about {name}? Let's check each feature.",
+            f"Let's start the feature check for {name} with {feature}.",
+            f"Here is a clear breakdown of the details for {name}.",
+            f"Review each feature of {name} so you can compare them easily.",
+        ],
+        "Budget Finds / Budol Finds": [
+            f"Found {name}? Check the details before adding it to your cart.",
+            f"Already considering {name}? Review the listing first.",
+            f"A product find to check: what is actually listed for {name}?",
+            f"Before checkout, see what comes with {name}.",
+            f"Take a quick look at the details of {name} before deciding.",
+        ],
+    }
+    bank = _lang(language, taglish, filipino, english)
+    result = bank.get(style, bank["Honest Product Review"])[idx]
 
-def _angle_copy(language: str, angle: str, name: str, category: str, audience: str, features: list):
+    # A varied tone cue makes each tone observable without sequential transitions.
+    cue = _tone_prefix_variants(language, tone)[idx]
+    if not result.casefold().startswith(cue.casefold()):
+        result = f"{cue} {result[0].lower() + result[1:]}"
+
+    # Tone affects the word choice without repeating the same prefix on every item.
+    if tone == "Practical and informative":
+        if language == "English":
+            result = result.replace("Let's", "Review").replace("Curious about", "Product details for")
+        elif language == "Filipino":
+            result = result.replace("Tingnan natin", "Suriin natin").replace("Curious ka ba", "Mga detalye tungkol sa")
+        else:
+            result = result.replace("Tara,", "Quick check:").replace("Curious ka", "Product details muna:")
+    elif tone == "Playful but honest":
+        prefix = _lang(language, "Wait lang—", "Sandali—", "Quick pause—")
+        if idx in (0, 3):
+            result = prefix + result[0].lower() + result[1:]
+    elif tone == "Calm and straightforward":
+        if language == "English":
+            result = result.replace("Let's", "Here is a simple look at")
+        elif language == "Filipino":
+            result = result.replace("Tingnan natin", "Narito ang simpleng pagtingin sa")
+        else:
+            result = result.replace("Tara,", "Simple look lang:")
+    return result
+
+
+def _style_body(language: str, style: str, name: str, audience: str, features: List[str], tone: str) -> str:
     f1 = features[0]
     f2 = features[1] if len(features) > 1 else f1
     f3 = features[2] if len(features) > 2 else f1
+    feature_summary = ", ".join(features[:4])
+    line = _tone_line(language, tone, name, 0)
+    if style == "Problem-Solution":
+        return _lang(language,
+            f"Kung {audience.lower()} ka, baka relevant sa'yo ang {f1.lower()}. Naka-list din ang {f2.lower()}. {line}",
+            f"Kung kabilang ka sa {audience.lower()}, maaaring mahalaga sa iyo ang {f1.lower()}. Nasa listahan din ang {f2.lower()}. {line}",
+            f"If you are a {audience.lower()}, {f1.lower()} may be relevant to your needs. {f2} is also listed. {line}")
+    if style == "Product Showcase":
+        return _lang(language,
+            f"Ito ang {name}. Naka-list sa product details ang {feature_summary}. {line}",
+            f"Ito ang {name}. Nakasaad sa listing ang {feature_summary}. {line}",
+            f"Here is {name}. The product listing includes {feature_summary}. {line}")
+    if style == "Feature Breakdown":
+        return _lang(language,
+            f"Ang nakalistang features ay {f1}, {f2}, at {f3}. Ipakita o banggitin ang bawat isa nang paisa-isa. {line}",
+            f"Ang mga nakalistang tampok ay {f1}, {f2}, at {f3}. Ipakita o banggitin ang bawat isa nang paisa-isa. {line}",
+            f"The listed features are {f1}, {f2}, and {f3}. Present each one separately. {line}")
+    if style == "Budget Finds / Budol Finds":
+        return _lang(language,
+            f"Sa product info, nakalista ang {feature_summary}. Kung pasok sa budget mo, i-check pa rin ang current price sa listing. {line}",
+            f"Nakalista sa product information ang {feature_summary}. Kung pasok sa badyet mo, tingnan pa rin ang kasalukuyang presyo. {line}",
+            f"The product information lists {feature_summary}. If it fits your budget, still check the current price on the listing. {line}")
+    # Honest Product Review: one fact summary, no repeated disclaimer block.
+    return _lang(language,
+        f"Sa listing ng {name}, nakalagay ang {feature_summary}. {line}",
+        f"Ayon sa listing ng {name}, nakasaad ang {feature_summary}. {line}",
+        f"The listing for {name} includes {feature_summary}. {line}")
+
+
+def _angle_body(language: str, angle: str, name: str, category: str, audience: str, features: List[str], tone: str) -> str:
+    """Return a spoken narration paragraph, not instructions to the person filming."""
+    f1 = features[0]
+    f2 = features[1] if len(features) > 1 else f1
     if angle == "Product demonstration":
         return _lang(language,
-            f"Sa footage, ipakita ang {name} at ang visible details ng {f1} at {f2}. Kung hindi nakikita ang function, gumamit ng accurate listing close-up instead.",
-            f"Sa video, ipakita ang {name} at ang nakikitang detalye ng {f1} at {f2}. Kung hindi nakikita ang isang function, ipakita na lamang ang tumpak na detalye sa listing.",
-            f"Show {name} and the visible details for {f1} and {f2}. If a function is not genuinely demonstrated, show an accurate listing close-up instead."), _lang(language,
-            "Actual footage or an accurate listing capture lang ang gamitin; huwag mag-stage ng unverified result.",
-            "Gumamit lamang ng aktuwal na kuha o tumpak na larawan mula sa listing; huwag magpakita ng hindi beripikadong resulta.",
-            "Use actual footage or an accurate listing capture; do not stage an unverified result."), _lang(language,
-            "I-check ang product video at listing para makita ang actual details.",
-            "Tingnan ang aktuwal na produkto at ang mga detalye sa listing.",
-            "Watch the product demonstration and check the listing details.")
+            f"Makikita sa product details ang {f1.lower()} at {f2.lower()}. Check mo rin ang product photos para makita ang item nang mas malinaw.",
+            f"Nakalista sa product details ang {f1.lower()} at {f2.lower()}. Tingnan din ang mga larawan sa listing para makita nang mas malinaw ang produkto.",
+            f"The product details list {f1.lower()} and {f2.lower()}. Check the listing photos for a clearer look at the item.")
     if angle == "Problem → solution":
         return _lang(language,
-            f"Kung {audience.lower()} ka, isipin kung relevant sa'yo ang {f1.lower()}. May {f2.lower()} din sa listed features. I-assess kung tugma ito sa needs mo; hindi ito guarantee ng result.",
-            f"Kung kabilang ka sa {audience.lower()}, isipin kung mahalaga sa iyo ang {f1.lower()}. Nakalista rin ang {f2.lower()}. Ikaw ang magpasya kung tugma ito sa iyong pangangailangan.",
-            f"For {audience.lower()}, consider whether {f1.lower()} is relevant. {f2} is also listed. Decide whether these details fit your needs; they do not guarantee an outcome."), _lang(language,
-            "Ipakita ang relatable na situation, then i-highlight ang feature na may connection sa need.",
-            "Ipakita ang karaniwang sitwasyon, pagkatapos ay bigyang-diin ang tampok na may kaugnayan sa pangangailangan.",
-            "Show a relatable situation, then highlight the feature connected to that need."), _lang(language,
-            "I-compare kung tugma sa needs mo ang listed features.",
-            "Ihambing kung tugma sa pangangailangan mo ang mga nakalistang tampok.",
-            "Compare the listed features with your specific needs.")
+            f"Kung {audience.lower()} ka, tingnan kung useful sa routine mo ang {f1.lower()}. Naka-list din ang {f2.lower()}, kaya puwede mong i-compare kung pasok sa needs mo.",
+            f"Kung kabilang ka sa {audience.lower()}, suriin kung kapaki-pakinabang sa iyo ang {f1.lower()}. Nasa listahan din ang {f2.lower()}, kaya maihahambing mo ito sa iyong pangangailangan.",
+            f"If you are a {audience.lower()}, consider whether {f1.lower()} is useful for your routine. {f2} is also listed, so compare it with what you need.")
     if angle == "Comparison":
         return _lang(language,
-            f"I-compare ang {name} sa ibang {category.lower()} gamit ang parehong criteria. Start sa {f1}, then {f2} at {f3}; huwag maglagay ng competitor details na hindi mo na-verify.",
-            f"Ihambing ang {name} sa ibang {category.lower()} gamit ang parehong pamantayan. Suriin ang {f1}, {f2}, at {f3}; huwag magdagdag ng datos na hindi beripikado.",
-            f"Compare {name} with other {category.lower()} using the same criteria: {f1}, {f2}, and {f3}. Do not add competitor details you have not verified."), _lang(language,
-            "Gumamit ng side-by-side checklist at leave blank ang competitor values hanggang ma-verify.",
-            "Gumamit ng magkatabing checklist at huwag maglagay ng datos ng ibang produkto hangga't hindi ito beripikado.",
-            "Use a side-by-side checklist and leave competitor values blank until verified."), _lang(language,
-            "I-compare ang parehong features sa ibang options bago pumili.",
-            "Ihambing ang parehong tampok sa iba pang pagpipilian bago pumili.",
-            "Compare the same features across your options before choosing.")
+            f"Puwede mong i-compare ang {f1.lower()} at {f2.lower()} sa parehong features ng ibang options. Same criteria ang gamitin para fair ang comparison.",
+            f"Maaari mong ihambing ang {f1.lower()} at {f2.lower()} sa kaparehong tampok ng ibang pagpipilian. Gumamit ng parehong pamantayan para patas ang paghahambing.",
+            f"You can compare {f1.lower()} and {f2.lower()} with the same features on other options. Use consistent criteria for a fair comparison.")
     if angle == "Gift idea":
         return _lang(language,
-            f"Kung naghahanap ka ng gift para sa {audience.lower()}, tingnan kung ang {f1.lower()} at {f2.lower()} ay relevant sa recipient. I-check ang preference nila bago magdesisyon.",
-            f"Kung naghahanap ka ng regalo para sa {audience.lower()}, suriin kung ang {f1.lower()} at {f2.lower()} ay angkop sa tatanggap. Isaalang-alang ang gusto at pangangailangan niya.",
-            f"If you are choosing a gift for {audience.lower()}, consider whether {f1.lower()} and {f2.lower()} fit the recipient's preferences and needs."), _lang(language,
-            "Ipakita ang product nang maayos at lagyan ng labels ang mga feature na maaaring tingnan ng recipient.",
-            "Ipakita nang maayos ang produkto at lagyan ng label ang mga tampok na maaaring suriin ng tatanggap.",
-            "Present the product clearly and label the features the recipient may want to consider."), _lang(language,
-            "Tingnan kung ang product details ay bagay sa recipient bago bumili.",
-            "Suriin kung angkop sa tatanggap ang mga detalye ng produkto bago bumili.",
-            "Check whether the listed details suit the recipient before buying.")
+            f"Kung gift ang iniisip mo para sa {audience.lower()}, consider kung bagay sa recipient ang {f1.lower()} at {f2.lower()}. Check din kung tugma sa preferences nila.",
+            f"Kung regalo ang iniisip mo para sa {audience.lower()}, isaalang-alang kung angkop sa tatanggap ang {f1.lower()} at {f2.lower()}. Tingnan din kung tugma ito sa gusto nila.",
+            f"If you are considering this as a gift for {audience.lower()}, think about whether {f1.lower()} and {f2.lower()} suit the recipient. Check their preferences too.")
     return _lang(language,
-        f"Batay sa details na nilagay mo, listed ang {', '.join(features[:4])}. Product info ito, hindi personal-use feedback.",
-        f"Ayon sa impormasyong inilagay mo, nakalista ang {', '.join(features[:4])}. Buod ito ng detalye, hindi personal na feedback.",
-        "This is a summary of the information you entered; check the actual listing for updates."), _lang(language,
-        "Ipakita ang product at ang complete listing details; panatilihing malinaw ang labels.",
-        "Ipakita ang produkto at kumpletong detalye sa listing; panatilihing malinaw ang mga label.",
-        "Show the product and the complete listing details; keep labels clear."), _lang(language,
-        "I-check ang full specs, price, at seller details sa actual listing.",
-        "Tingnan ang buong detalye, presyo, at impormasyon ng nagbebenta sa mismong listing.",
-        "Check the full specifications, price, and seller details on the actual listing.")
+        f"Ang mga detalyeng ito ang puwede mong gawing basehan habang kino-compare mo ang {name} sa iba pang options.",
+        f"Maaari mong gawing batayan ang mga detalyeng ito habang inihahambing ang {name} sa iba pang pagpipilian.",
+        f"Use these details as a starting point when comparing {name} with other options.")
 
 
-def _tone_edit(text: str, language: str, tone: str, phrases: dict) -> str:
-    """Apply selected tone visibly without adding factual product claims."""
-    # Prefix changes are deliberately short so the output still reads naturally.
-    if tone == "Friendly and natural":
-        prefix = _lang(language, "Tara, ", "Tara, ", "Let's ")
-    elif tone == "Practical and informative":
-        prefix = _lang(language, "Quick detail: ", "Mahalagang detalye: ", "Key detail: ")
-    elif tone == "Playful but honest":
-        prefix = _lang(language, "Wait lang, ", "Sandali, ", "Quick pause: ")
+def _angle_shot(language: str, angle: str, features: List[str]) -> str:
+    f1 = features[0]
+    f2 = features[1] if len(features) > 1 else f1
+    if angle == "Product demonstration":
+        return _lang(language,
+            f"Close-up ng item; i-frame ang detail na tumutugma sa {f1}.",
+            f"Kunan nang malapitan ang produkto at ang detalyeng tumutugma sa {f1}.",
+            f"Film a close-up of the item and the detail matching {f1}.")
+    if angle == "Problem → solution":
+        return _lang(language,
+            f"Ipakita ang relatable na gamit o setting; overlay: '{f1}'.",
+            f"Ipakita ang karaniwang sitwasyon; ilagay sa screen: '{f1}'.",
+            f"Show a relatable setting; add on-screen text: '{f1}'.")
+    if angle == "Comparison":
+        return _lang(language,
+            f"Gumawa ng simple checklist card: '{f1}' at '{f2}'.",
+            f"Gumawa ng simpleng checklist: '{f1}' at '{f2}'.",
+            f"Create a simple comparison checklist: '{f1}' and '{f2}'.")
+    if angle == "Gift idea":
+        return _lang(language,
+            f"Ipakita ang product as a gift option; overlay: '{f1}'.",
+            f"Ipakita ang produkto bilang pagpipiliang regalo; ilagay sa screen: '{f1}'.",
+            f"Frame the item as a gift option; add the label '{f1}'.")
+    return _lang(language,
+        "Ipakita ang product listing sa screen habang binabanggit ang details.",
+        "Ipakita sa screen ang product listing habang binabanggit ang mga detalye.",
+        "Show the product listing on screen while mentioning the details.")
+
+
+def _closing(language: str, angle: str, tone: str, name: str, variant: int = 0) -> str:
+    """Create standalone, non-repetitive spoken closings."""
+    options = {
+        "Taglish": {
+            "Honest product overview": [
+                f"Check mo ang full listing, then decide kung fit sa'yo ang {name}.",
+                "I-save mo ito para mabalikan habang nagko-compare ka.",
+                "Tingnan ang current price at seller details bago mag-checkout.",
+            ],
+            "Product demonstration": [
+                "Check ang product photos at full details para makita mo ang item clearly.",
+                "I-save ang clip kung gusto mong balikan ang product details.",
+                "Open the listing para makita ang complete specifications.",
+            ],
+            "Problem → solution": [
+                "I-match ang listed features sa needs mo bago mag-decide.",
+                "Balikan ang details at tingnan kung useful ito sa routine mo.",
+                "Ikaw ang mag-assess kung fit ito sa hinahanap mo.",
+            ],
+            "Comparison": [
+                "I-compare ang parehong details sa ibang options bago pumili.",
+                "Gamitin ang same criteria para fair ang comparison.",
+                "Check ang complete specs ng bawat option bago mag-decide.",
+            ],
+            "Gift idea": [
+                "I-check kung bagay sa recipient ang product at listed features nito.",
+                "Isipin ang preferences ng recipient bago mag-checkout.",
+                "Tingnan ang full details para makapili nang mas maayos.",
+            ],
+        },
+        "Filipino": {
+            "Honest product overview": [
+                f"Tingnan ang buong listing at magpasya kung angkop sa iyo ang {name}.",
+                "I-save ito para mabalikan habang naghahambing ka.",
+                "Suriin ang kasalukuyang presyo at impormasyon ng seller bago bumili.",
+            ],
+            "Product demonstration": [
+                "Tingnan ang mga larawan at buong detalye para makita nang malinaw ang produkto.",
+                "I-save ang video kung nais mong balikan ang mga detalye.",
+                "Buksan ang listing para makita ang kumpletong specifications.",
+            ],
+            "Problem → solution": [
+                "Itugma ang mga nakalistang tampok sa kailangan mo bago magpasya.",
+                "Balikan ang mga detalye at suriin kung kapaki-pakinabang ito sa iyo.",
+                "Ikaw ang magpasya kung angkop ito sa hinahanap mo.",
+            ],
+            "Comparison": [
+                "Ihambing ang parehong detalye sa iba pang pagpipilian bago pumili.",
+                "Gumamit ng parehong pamantayan para patas ang paghahambing.",
+                "Suriin ang kumpletong specifications ng bawat pagpipilian.",
+            ],
+            "Gift idea": [
+                "Suriin kung angkop sa tatanggap ang produkto at mga nakalistang tampok.",
+                "Isaalang-alang ang gusto ng tatanggap bago bumili.",
+                "Tingnan ang buong detalye para makapili nang maayos.",
+            ],
+        },
+        "English": {
+            "Honest product overview": [
+                f"Check the full listing and decide whether {name} fits your needs.",
+                "Save this so you can revisit it while comparing options.",
+                "Review the current price and seller details before checkout.",
+            ],
+            "Product demonstration": [
+                "Check the product photos and full details for a clearer look.",
+                "Save the clip if you want to revisit the product details.",
+                "Open the listing to review the complete specifications.",
+            ],
+            "Problem → solution": [
+                "Match the listed features with your needs before deciding.",
+                "Revisit the details and consider whether they fit your routine.",
+                "You can decide whether it suits what you are looking for.",
+            ],
+            "Comparison": [
+                "Compare the same details across your options before choosing.",
+                "Use consistent criteria to make the comparison fair.",
+                "Review the complete specifications for each option.",
+            ],
+            "Gift idea": [
+                "Check whether the item and its listed features suit the recipient.",
+                "Consider the recipient's preferences before buying.",
+                "Review the full details before making your choice.",
+            ],
+        },
+    }
+    language_bank = options.get(language, options["Taglish"])
+    angle_bank = language_bank.get(angle, language_bank["Honest product overview"])
+    return angle_bank[variant % len(angle_bank)]
+
+
+def _tone_prefix_variants(language: str, tone: str) -> List[str]:
+    banks = {
+        "Taglish": {
+            "Friendly and natural": ["Tara,", "Quick look lang:", "Tingin tayo:", "Sige, check natin:", "Bago mag-checkout:"],
+            "Practical and informative": ["Product check:", "Key details:", "For reference:", "Feature check:", "Before deciding:"],
+            "Playful but honest": ["Wait lang—", "Bago ma-budol—", "No hype muna—", "Cart check muna—", "Curious?"],
+            "Calm and straightforward": ["Simple check:", "Narito ang details:", "Tingnan ang listed features:", "Clear overview:", "Bago magdesisyon:"],
+        },
+        "Filipino": {
+            "Friendly and natural": ["Tara,", "Tingnan natin:", "Sige, suriin natin:", "Bago bumili:", "Alamin natin:"],
+            "Practical and informative": ["Pagsusuri:", "Mahahalagang detalye:", "Para sa paghahambing:", "Tampok na dapat tingnan:", "Bago magpasya:"],
+            "Playful but honest": ["Sandali—", "Bago mag-checkout—", "Walang hype muna—", "Tingnan muna—", "Curious ka?"],
+            "Calm and straightforward": ["Simpleng pagsusuri:", "Narito ang detalye:", "Tingnan ang mga tampok:", "Direktang impormasyon:", "Bago magpasya:"],
+        },
+        "English": {
+            "Friendly and natural": ["Let's look:", "A quick look:", "Here is a closer look:", "Before checkout:", "Let's check:"],
+            "Practical and informative": ["Product check:", "Key details:", "For comparison:", "Feature check:", "Before deciding:"],
+            "Playful but honest": ["Wait a second—", "Before the cart gets full—", "No hype—", "Cart check—", "Curious?"],
+            "Calm and straightforward": ["A simple check:", "Here are the details:", "Review the listed features:", "A clear overview:", "Before deciding:"],
+        },
+    }
+    return banks.get(language, banks["Taglish"]).get(tone, banks["Taglish"]["Friendly and natural"])
+
+
+def _unique_hooks(brief: Dict[str, Any], features: List[str]) -> List[str]:
+    name = brief["product_name"]
+    category = brief.get("category") or "product"
+    style = brief.get("content_style", STYLES[0])
+    angle = brief.get("angle", ANGLES[0])
+    tone = brief.get("tone", TONES[0])
+    language = brief.get("language", "Taglish")
+    generated = [_opener(language, tone, style, name, category, features[i % len(features)], i) for i in range(5)]
+    angle_hook = {
+        "Product demonstration": _lang(language,
+            f"Gusto mo makita ang actual details ng {name}? Close-up natin ang item.",
+            f"Gusto mo bang makita ang aktuwal na detalye ng {name}? Tingnan natin nang malapitan.",
+            f"Want a closer look at {name}? Let's focus on the actual item."),
+        "Problem → solution": _lang(language,
+            f"May ganitong need ka rin ba? Check kung relevant sa'yo ang {features[0].lower()} sa {name}.",
+            f"May ganito ka ring pangangailangan? Suriin kung mahalaga sa iyo ang {features[0].lower()} sa {name}.",
+            f"Have a similar need? See whether {features[0].lower()} in {name} is relevant to you."),
+        "Comparison": _lang(language,
+            f"Nagko-compare ka ng {category.lower()}? Isama ang {name} sa checklist.",
+            f"Naghahambing ka ba ng {category.lower()}? Isama ang {name} sa iyong checklist.",
+            f"Comparing {category.lower()}? Add {name} to your checklist."),
+        "Gift idea": _lang(language,
+            f"Gift idea ba ang hanap mo? I-check kung fit sa recipient ang {name}.",
+            f"Naghahanap ka ba ng regalo? Suriin kung angkop sa tatanggap ang {name}.",
+            f"Looking for a gift? Check whether {name} fits the recipient."),
+    }
+    generated[-1] = angle_hook.get(angle, generated[-1])
+    return _dedupe_items(generated)
+
+
+def _build_shot_list(language: str, style: str, angle: str, hooks: List[str], features: List[str]) -> List[str]:
+    shots: List[str] = []
+    shots.append(_lang(language,
+        f"0–3 sec — Hero shot ng product; on-screen text: '{hooks[0]}'.",
+        f"0–3 sec — Malinaw na kuha ng produkto; ilagay sa screen: '{hooks[0]}'.",
+        f"0–3 sec — Clear hero shot of the item; on-screen text: '{hooks[0]}'."))
+    if style == "Product Showcase":
+        shots.append(_lang(language, "3–6 sec — Slow close-up ng buong product.", "3–6 sec — Mabagal na close-up ng buong produkto.", "3–6 sec — Slow close-up of the full product."))
+    elif style == "Problem-Solution":
+        shots.append(_lang(language, "3–6 sec — Relatable setting na tugma sa target buyer.", "3–6 sec — Karaniwang sitwasyong tugma sa target buyer.", "3–6 sec — A relatable setting for the target buyer."))
+    elif style == "Feature Breakdown":
+        shots.append(_lang(language, f"3–6 sec — Close-up ng feature: '{features[0]}'.", f"3–6 sec — Malapitan na kuha ng tampok: '{features[0]}'.", f"3–6 sec — Close-up of the feature: '{features[0]}'."))
+    elif style == "Budget Finds / Budol Finds":
+        shots.append(_lang(language, "3–6 sec — Casual product reveal sa clean background.", "3–6 sec — Kaswal na pagpapakita ng produkto sa malinis na background.", "3–6 sec — Casual product reveal against a clean background."))
     else:
-        prefix = _lang(language, "Simple lang: ", "Sa madaling sabi: ", "Simply put: ")
-    # Avoid excessive repeated prefixes; this function is used on selected lines.
-    return prefix + text[0].lower() + text[1:] if text else text
+        shots.append(_lang(language, "3–6 sec — Product close-up habang ipinapakita ang packaging; on-screen text: 'Product details'.", "3–6 sec — Malapitan na kuha ng produkto at packaging; ilagay sa screen: 'Product details'.", "3–6 sec — Product close-up with its packaging; on-screen text: 'Product details'."))
+
+    for index, feature in enumerate(features[:3]):
+        start = 6 + index * 3
+        end = start + 3
+        shots.append(_lang(language,
+            f"{start}–{end} sec — I-frame ang detail na '{feature}'; on-screen label: '{feature}'.",
+            f"{start}–{end} sec — Ipakita ang detalye na '{feature}'; ilagay ang label: '{feature}'.",
+            f"{start}–{end} sec — Frame the detail '{feature}'; on-screen label: '{feature}'."))
+    shots.append(_lang(language,
+        "Final 2–3 sec — Product hero shot; on-screen text: 'Check the full listing before checkout'.",
+        "Huling 2–3 sec — Malinaw na kuha ng produkto at maikling paalala bago mag-checkout.",
+        "Final 2–3 sec — Product hero shot with a short checkout reminder."))
+    if angle == "Comparison":
+        shots[-2] = _angle_shot(language, angle, features)
+    elif angle in ("Product demonstration", "Problem → solution", "Gift idea"):
+        shots[1] = _angle_shot(language, angle, features)
+    return _dedupe_items([_strip_internal_directives(s) for s in shots])
 
 
-def _offline_pack(brief: dict) -> dict:
+def _prohibited_terms(notes: Dict[str, List[str]]) -> List[str]:
+    terms: List[str] = []
+    for restriction in notes["restrictions"]:
+        # Convert instruction wording into the actual prohibited claim terms.
+        cleaned = re.sub(r"^(?:claim|claiming|claims|state|stating|mention|mentioning)\s+", "", restriction, flags=re.I)
+        terms.extend(re.split(r"\s+or\s+|\s*,\s*", cleaned, flags=re.I))
+    return [t.strip(" .;:") for t in terms if len(t.strip(" .;:")) >= 4]
+
+
+def _apply_postprocessing(pack: Dict[str, Any], brief: Dict[str, Any], notes: Dict[str, List[str]]) -> Dict[str, Any]:
+    """Deduplicate and sanitize all creator-facing text before validation/rendering."""
+    for key in ("hooks", "scripts", "shot_list", "captions", "calls_to_action"):
+        cleaned = []
+        for item in pack.get(key, []):
+            value = deduplicate_text(_strip_internal_directives(str(item)))
+            if value:
+                cleaned.append(value)
+        pack[key] = _dedupe_items(cleaned)
+
+    # Surface each concrete caveat in at least one script BODY and one caption.
+    caveats = notes["caveats"]
+    if caveats:
+        caveat_sentence = _surface_caveats(caveats, brief.get("language", "Taglish"))
+        body_label = "GITNA" if brief.get("language") == "Filipino" else "BODY"
+        script = pack["scripts"][0]
+        paragraphs = script.split("\n\n")
+        for index, paragraph in enumerate(paragraphs):
+            prefix = f"{body_label}:"
+            if paragraph.upper().startswith(prefix.upper()):
+                body_text = paragraph[len(prefix):].strip()
+                if _normalize_for_dedupe(caveat_sentence) not in _normalize_for_dedupe(body_text):
+                    paragraphs[index] = f"{prefix} {deduplicate_text(body_text + ' ' + caveat_sentence)}"
+                break
+        pack["scripts"][0] = "\n\n".join(paragraphs)
+        if pack.get("captions") and _normalize_for_dedupe(caveat_sentence) not in _normalize_for_dedupe(pack["captions"][0]):
+            pack["captions"][0] = deduplicate_text(pack["captions"][0] + " " + caveat_sentence)
+
+    # Guard against explicitly prohibited claims accidentally appearing in copy.
+    visible = " ".join(
+        str(item)
+        for key in ("hooks", "scripts", "shot_list", "captions", "calls_to_action")
+        for item in pack.get(key, [])
+    ).casefold()
+    violations = [term for term in _prohibited_terms(notes) if term.casefold() in visible]
+    if violations:
+        raise ValueError("Generated copy conflicts with a Creator Notes restriction: " + ", ".join(violations))
+    return pack
+
+
+def _cta_save_line(language: str, tone: str) -> str:
+    choices = {
+        "Taglish": {
+            "Friendly and natural": "I-save mo ito para mabalikan habang nagko-compare ka.",
+            "Practical and informative": "I-save ang details para may reference ka sa product comparison.",
+            "Playful but honest": "Save mo muna—baka balikan mo ito bago ma-budol.",
+            "Calm and straightforward": "Maaari mo itong i-save bilang reference habang nag-iisip.",
+        },
+        "Filipino": {
+            "Friendly and natural": "I-save ito para mabalikan habang naghahambing ka.",
+            "Practical and informative": "I-save ang mga detalye bilang sanggunian sa paghahambing.",
+            "Playful but honest": "I-save muna—balikan bago mag-checkout.",
+            "Calm and straightforward": "Maaari mo itong itago bilang sanggunian habang nagpapasya.",
+        },
+        "English": {
+            "Friendly and natural": "Save this so you can revisit it while comparing options.",
+            "Practical and informative": "Save these details as a reference for your comparison.",
+            "Playful but honest": "Save this first—future you may want a second look before checkout.",
+            "Calm and straightforward": "Keep this as a reference while you consider your options.",
+        },
+    }
+    return choices.get(language, choices["Taglish"]).get(tone, choices["Taglish"]["Friendly and natural"])
+
+
+def _offline_pack(brief: Dict[str, Any]) -> Dict[str, Any]:
     name = str(brief.get("product_name", "")).strip()
     if not name:
         raise ValueError("Product name is required.")
-    features = [str(x).strip() for x in brief.get("features", []) if str(x).strip()]
+    features = _dedupe_items([str(x).strip() for x in brief.get("features", []) if str(x).strip()])
     if not features:
         raise ValueError("At least one verified product feature is required.")
-
     category = str(brief.get("category") or "product").strip()
     audience = str(brief.get("audience") or "mga naghahanap ng ganitong product").strip()
     language = brief.get("language", "Taglish")
-    style = brief.get("content_style", "Honest Product Review")
-    angle = brief.get("angle", "Honest product overview")
-    tone = brief.get("tone", "Friendly and natural")
+    style = brief.get("content_style", STYLES[0])
+    angle = brief.get("angle", ANGLES[0])
+    tone = brief.get("tone", TONES[0])
+    notes = classify_creator_notes(str(brief.get("creator_notes", "")))
 
-    phrases = _tone(language, tone)
-    style_data = _style_copy(language, style, name, category, audience, features)
-    angle_body, angle_visual, angle_cta = _angle_copy(language, angle, name, category, audience, features)
+    hooks = _unique_hooks(brief, features)
+    if len(hooks) < 5:
+        # Rare duplicates caused by very short/similar inputs get distinct neutral variants.
+        variants = [
+            f"I-check ang listed details ng {name} bago bumili.",
+            f"Ano ang dapat mong malaman tungkol sa {name}?",
+            f"Narito ang product details ng {name} na puwede mong ikumpara.",
+        ]
+        hooks = _dedupe_items(hooks + variants)
+    hooks = hooks[:5]
 
-    def tone_prefix(text: str, phrase: str) -> str:
-        """Add a short tone cue without duplicating punctuation."""
-        text = text.strip()
-        if not text:
-            return phrase
-        return f"{phrase} {text[0].lower() + text[1:]}"
-
-    style_hooks = style_data["hooks"]
-    angle_hook = {
-        "Product demonstration": _lang(language,
-            f"Gusto mo makita ang actual details ng {name}? Ipakita natin ang listed features.",
-            f"Tingnan natin ang aktuwal na detalye ng {name} at ang mga nakalistang tampok.",
-            f"Want to see the actual details of {name}? Let's show its listed features."),
-        "Problem → solution": _lang(language,
-            f"May specific need ka ba? Check kung relevant sa'yo ang {features[0].lower()} sa {name}.",
-            f"May partikular ka bang kailangan? Suriin kung mahalaga sa iyo ang {features[0].lower()} sa {name}.",
-            f"Have a specific need? Check whether {features[0].lower()} matters to you in {name}."),
-        "Comparison": _lang(language,
-            f"Nagko-compare ka ng {category.lower()}? Isama ang {name} sa feature checklist.",
-            f"Naghahambing ka ba ng {category.lower()}? Isama ang {name} sa checklist ng mga tampok.",
-            f"Comparing {category.lower()}? Add {name} to your feature checklist."),
-        "Gift idea": _lang(language,
-            f"Looking for a gift? Check kung relevant sa recipient ang listed features ng {name}.",
-            f"Naghahanap ng regalo? Suriin kung angkop sa tatanggap ang mga tampok ng {name}.",
-            f"Looking for a gift? Check whether {name}'s listed features suit the recipient."),
-    }.get(angle)
-
-    hooks = [
-        tone_prefix(style_hooks[0], phrases["lead"]),
-        tone_prefix(style_hooks[1], phrases["bridge"]),
-        tone_prefix(style_hooks[2], phrases["reaction"]),
-        style_hooks[3],
-        tone_prefix(angle_hook, phrases["close"]) if angle_hook else style_hooks[4],
-    ]
-
-    opening_label, body_label, closing_label = (
+    style_body = _style_body(language, style, name, audience, features, tone)
+    angle_body = _angle_body(language, angle, name, category, audience, features, tone)
+    tone_line_2 = _tone_line(language, tone, name, 1)
+    tone_line_3 = _tone_line(language, tone, name, 2)
+    angle_close = _closing(language, angle, tone, name)
+    label_open, label_body, label_close = (
         ("PANIMULA", "GITNA", "PANGWAKAS") if language == "Filipino"
         else ("OPENING", "BODY", "CLOSING")
     )
-    f1 = features[0]
-    f2 = features[1] if len(features) > 1 else f1
-    f3 = features[2] if len(features) > 2 else f1
-    feature_sequence = _lang(language,
-        f"Listed features: {f1}; {f2}; at {f3}.",
-        f"Mga nakalistang tampok: {f1}; {f2}; at {f3}.",
-        f"Listed features: {f1}; {f2}; and {f3}.")
-    style_alt = _style_script_alt(language, style)
-    tone_close_text = _lang(language,
-        "i-check ang complete listing bago mag-checkout.",
-        "tingnan ang kumpletong listing bago bumili.",
-        "review the complete listing before checkout.")
 
-    scripts = [
-        f"{opening_label}: {hooks[0]}\n\n{body_label}: {style_data['body']} {angle_body}\n\n{closing_label}: {tone_prefix(angle_cta, phrases['close'])}",
-        f"{opening_label}: {hooks[1]}\n\n{body_label}: {angle_visual} {feature_sequence}\n\n{closing_label}: {tone_prefix(tone_close_text, phrases['bridge'])}",
-        f"{opening_label}: {hooks[2]}\n\n{body_label}: {style_alt} {angle_body}\n\n{closing_label}: {tone_prefix(tone_close_text, phrases['reaction'])}",
-    ]
+    # Script bodies each have a distinct structure; no full feature block is reused.
+    script_1 = (
+        f"{label_open}: {hooks[0]}\n\n"
+        f"{label_body}: {style_body}\n\n"
+        f"{label_close}: {_closing(language, angle, tone, name, 0)}"
+    )
+    script_2_body = angle_body
+    script_2 = (
+        f"{label_open}: {hooks[1]}\n\n"
+        f"{label_body}: {script_2_body}\n\n"
+        f"{label_close}: {_closing(language, angle, tone, name, 1)}"
+    )
+    script_3_body = _lang(language,
+        f"Kung ito ang feature na hinahanap mo, tingnan ang {features[-1].lower()} sa product listing.",
+        f"Kung ito ang tampok na hinahanap mo, tingnan ang {features[-1].lower()} sa product listing.",
+        f"If this is the feature you need, review {features[-1].lower()} in the product listing.")
+    script_3 = (
+        f"{label_open}: {hooks[2]}\n\n"
+        f"{label_body}: {script_3_body} {_tone_line(language, tone, name, 2)}\n\n"
+        f"{label_close}: {_closing(language, angle, tone, name, 2)}"
+    )
 
+
+    feature_summary = ", ".join(features[:3])
+    style_caption = {
+        "Honest Product Review": _lang(language,
+            f"Listing check lang muna: {name}. Naka-list ang {feature_summary}; tingnan ang full details bago mag-checkout.",
+            f"Tingnan muna ang detalye ng {name}. Nasa listing ang {feature_summary}; suriin ang buong impormasyon bago bumili.",
+            f"A listing check for {name}: {feature_summary}. Review the full details before checkout."),
+        "Problem-Solution": _lang(language,
+            f"Para sa {audience.lower()}, i-check kung useful sa needs mo ang {features[0].lower()}. Details ng {name}: {feature_summary}.",
+            f"Para sa {audience.lower()}, suriin kung mahalaga sa iyo ang {features[0].lower()}. Mga detalye ng {name}: {feature_summary}.",
+            f"For {audience.lower()}, consider whether {features[0].lower()} fits your needs. Listed details for {name}: {feature_summary}."),
+        "Product Showcase": _lang(language,
+            f"Close-up ng {name}: {feature_summary}. Tingnan ang item at ang mga nakalistang detalye.",
+            f"Malapitan na pagpapakita ng {name}: {feature_summary}. Tingnan ang produkto at ang mga detalye.",
+            f"A closer look at {name}: {feature_summary}. See the item and its listed details."),
+        "Feature Breakdown": _lang(language,
+            f"Feature check ng {name}: {feature_summary}. Ipakita at i-highlight ang bawat detail.",
+            f"Pagsusuri sa mga tampok ng {name}: {feature_summary}. Isa-isahin ang bawat detalye.",
+            f"Feature breakdown for {name}: {feature_summary}. Review each listed detail individually."),
+        "Budget Finds / Budol Finds": _lang(language,
+            f"Bago ma-budol sa {name}, check ang listed details: {feature_summary}. I-verify ang current price.",
+            f"Bago bumili ng {name}, suriin ang mga detalye: {feature_summary}. Tingnan ang kasalukuyang presyo.",
+            f"Before adding {name} to your cart, check the details: {feature_summary}. Verify the current price."),
+    }.get(style, _lang(language,
+        f"Listing check lang muna: {name}. Naka-list ang {feature_summary}.",
+        f"Tingnan muna ang detalye ng {name}: {feature_summary}.",
+        f"A listing check for {name}: {feature_summary}."))
     captions = [
-        f"{tone_prefix(style_data['caption'], phrases['lead'])} {angle_cta}",
-        f"{tone_prefix(angle_body, phrases['bridge'])} {name}.",
-        f"{tone_prefix(feature_sequence, phrases['reaction'])} {angle_cta}",
+        style_caption,
+        _lang(language,
+            f"{_tone_line(language, tone, name, 1)} {angle_body}",
+            f"{_tone_line(language, tone, name, 1)} {angle_body}",
+            f"{_tone_line(language, tone, name, 1)} {angle_body}"),
+        _lang(language,
+            f"Product check bago checkout: {name}. Compare the listed features with what you need.",
+            f"Suriin ang {name} bago bumili. Ihambing ang mga tampok sa kailangan mo.",
+            f"A quick product check for {name}. Compare the listed features with what you need."),
     ]
-
-    shot_list = [
-        f"0–3 sec | {style_data['shot']} Add opening text: '{hooks[0]}'.",
-        f"3–7 sec | {angle_visual} Feature to show: '{f1}'.",
-        f"7–11 sec | Show the next verified detail: '{f2}'. Use an actual product shot or accurate listing capture.",
-        f"11–15 sec | Show '{f3}' with a readable on-screen label; do not imply unlisted performance.",
-        f"Final 2–3 sec | {angle_cta} {phrases['close']}",
-    ]
-    if style == "Feature Breakdown":
-        shot_list[1] = f"3–7 sec | Feature 1 close-up: '{f1}'. Add this exact label on screen."
-        shot_list[2] = f"7–11 sec | Feature 2 close-up: '{f2}'. Keep the label visible long enough to read."
-        shot_list[3] = f"11–15 sec | Feature 3 close-up: '{f3}'. Do not add any unlisted specification."
-    elif style == "Product Showcase":
-        shot_list[1] = "3–7 sec | Slow close-up of the actual product; keep the full item in frame."
-        shot_list[2] = f"7–11 sec | Detail shot or accurate listing card for '{f1}' and '{f2}'."
-    elif style == "Problem-Solution":
-        shot_list[1] = "3–7 sec | Show a relatable context for the target audience; do not claim the product solves a problem by itself."
-        shot_list[2] = f"7–11 sec | Highlight the relevant listed feature '{f1}' and explain it neutrally."
-    elif style == "Budget Finds / Budol Finds":
-        shot_list[1] = "3–7 sec | Casual product reveal. Do not add a fake sale badge or an unverified price claim."
-
-    angle_instruction = {
-        "Honest product overview": _lang(language,
-            "Show a neutral product view and the supplied details; do not simulate first-hand use.",
-            "Ipakita ang produkto at ang ibinigay na detalye; huwag magkunwaring personal itong nagamit.",
-            "Show a neutral product view and the supplied details; do not simulate first-hand use."),
-        "Product demonstration": _lang(language,
-            "Actual footage or accurate listing capture lang; huwag mag-stage ng unverified result.",
-            "Aktuwal na kuha o tumpak na listing capture lamang; huwag magpakita ng hindi beripikadong resulta.",
-            "Use actual footage or an accurate listing capture; do not stage an unverified result."),
-        "Problem → solution": _lang(language,
-            "Show a relatable context, then the listed feature connected to that need; no result promises.",
-            "Ipakita ang karaniwang sitwasyon, saka ang tampok na may kaugnayan dito; huwag mangako ng resulta.",
-            "Show a relatable context, then the listed feature connected to that need; do not promise a result."),
-        "Comparison": _lang(language,
-            "Use a side-by-side checklist; leave competitor values blank until independently verified.",
-            "Gumamit ng magkatabing checklist; huwag punan ang detalye ng ibang produkto hangga't hindi beripikado.",
-            "Use a side-by-side checklist; leave competitor values blank until independently verified."),
-        "Gift idea": _lang(language,
-            "Show the item neatly and label features a recipient may want to consider.",
-            "Ipakita nang maayos ang produkto at lagyan ng label ang mga tampok na maaaring isaalang-alang ng tatanggap.",
-            "Show the item clearly and label features the recipient may want to consider."),
-    }.get(angle, "Show the product and supplied information clearly.")
-    shot_list[4] = f"Final 2–3 sec | {angle_instruction} {tone_prefix(angle_cta, phrases['close'])}"
-
+    # Writing tone should be visible in captions as well as hooks and scripts.
+    tone_caption_cues = _tone_prefix_variants(language, tone)
+    captions = [f"{tone_caption_cues[i]} {c[0].lower() + c[1:]}" for i, c in enumerate(captions)]
     ctas = [
-        tone_prefix(angle_cta, phrases["close"]),
-        tone_prefix(_lang(language,
-            "i-save ito habang nagko-compare ka ng options.",
-            "i-save ito habang naghahambing ng mga pagpipilian.",
-            "save this while comparing your options."), phrases["bridge"]),
-        tone_prefix(_lang(language,
-            "basahin ang recent buyer reviews at i-verify ang seller details bago mag-checkout.",
-            "basahin ang mga review at beripikahin ang impormasyon ng seller bago bumili.",
-            "read recent buyer reviews and verify seller details before checkout."), phrases["reaction"]),
+        _closing(language, angle, tone, name, 0),
+        _cta_save_line(language, tone),
+        _closing(language, angle, tone, name, 2),
     ]
+    if angle == "Comparison":
+        ctas[1] = _lang(language,
+            "I-compare ang parehong features sa bawat option bago pumili.",
+            "Ihambing ang parehong tampok sa bawat pagpipilian bago pumili.",
+            "Compare the same features across each option before choosing.")
+    elif angle == "Gift idea":
+        ctas[1] = _lang(language,
+            "I-check kung tugma sa preferences ng recipient ang listed details.",
+            "Suriin kung tugma sa gusto ng tatanggap ang mga nakalistang detalye.",
+            "Check whether the listed details match the recipient's preferences.")
 
-    tags = ["#affiliatefinds", "#productcheck", "#productdetails", "#tiktokaffiliate"]
-    style_tag = {
-        "Honest Product Review": "#honestproductcheck",
-        "Problem-Solution": "#productforaneed",
-        "Product Showcase": "#productshowcase",
-        "Feature Breakdown": "#featurebreakdown",
-        "Budget Finds / Budol Finds": "#budolcheck",
-    }.get(style)
-    if style_tag:
-        tags.append(style_tag)
+    shot_list = _build_shot_list(language, style, angle, hooks, features)
+    if style == "Feature Breakdown":
+        # Feature labels make the shot order explicit without explaining policy.
+        shot_list[1] = _lang(language,
+            f"3–6 sec — Close-up: '{features[0]}'; on-screen label: '{features[0]}'.",
+            f"3–6 sec — Malapitan: '{features[0]}'; ilagay ang label: '{features[0]}'.",
+            f"3–6 sec — Close-up: '{features[0]}'; on-screen label: '{features[0]}'.")
 
-    result = ContentPack(
-        hooks=hooks,
-        scripts=scripts,
-        shot_list=shot_list,
-        captions=captions,
-        calls_to_action=ctas,
-        hashtags=tags,
-    ).model_dump()
-    return result
+    pack = {
+        "hooks": hooks,
+        "scripts": [script_1, script_2, script_3],
+        "shot_list": shot_list,
+        "captions": captions,
+        "calls_to_action": ctas,
+        "hashtags": ["#affiliatefinds", "#productcheck", "#productdetails", "#tiktokaffiliate"],
+    }
+    pack = _apply_postprocessing(pack, brief, notes)
+    return ContentPack(**pack).model_dump()
 
-def generate_content_pack(brief: dict, use_ollama: bool = False, model: str = "qwen2.5:3b"):
-    """Generate template-based output for the hosted beta.
 
-    Ollama is intentionally disabled in the hosted beta build because the local
-    service on a user's computer is not reachable from Streamlit Community Cloud.
-    """
+def generate_content_pack(brief: Dict[str, Any], use_ollama: bool = False, model: str = "qwen2.5:3b") -> Tuple[Dict[str, Any], str]:
+    """Generate the hosted template pack. Ollama is not used in the cloud beta."""
     return _offline_pack(brief), "Offline demo templates (no AI model/API)"
